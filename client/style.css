@@ -1,0 +1,139 @@
+#bgk_settings [hidden] {
+    display: none !important;
+}
+
+#bgk_settings .bgk-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 0;
+}
+
+#bgk_settings .bgk-row > span {
+    flex: 1 1 45%;
+}
+
+#bgk_settings .bgk-row > :not(span) {
+    flex: 1 1 55%;
+    min-width: 0;
+    margin: 0;
+}
+
+#bgk_settings .bgk-row > input[type="color"] {
+    flex: 0 0 48px;
+    height: 30px;
+}
+
+#bgk_settings .bgk-hint {
+    display: block;
+    margin: 2px 0 8px;
+    opacity: 0.75;
+}
+
+#bgk_settings .bgk-status {
+    margin: 6px 0;
+    padding: 6px 10px;
+    border-left: 3px solid var(--SmartThemeBorderColor);
+}
+
+#bgk_settings .bgk-status[data-kind="ok"] {
+    border-color: #4caf7d;
+}
+
+#bgk_settings .bgk-status[data-kind="bad"] {
+    border-color: #e0884a;
+}
+
+#bgk_settings .menu_button {
+    width: fit-content;
+}
+
+#bgk_settings .bgk-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.bgk-popup {
+    position: fixed;
+    left: 50%;
+    z-index: 1000001;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(440px, calc(100vw - 24px));
+    padding: 12px 16px;
+    border: 1px solid var(--bgk-accent, var(--SmartThemeBorderColor));
+    border-radius: var(--bgk-radius, 12px);
+    background: var(--bgk-background, #202124);
+    color: var(--bgk-text, #f1f1f1);
+    box-shadow: 0 6px 24px rgb(0 0 0 / 40%);
+    cursor: pointer;
+    transform: translateX(-50%);
+    animation: bgk-appear 0.2s ease-out;
+}
+
+.bgk-popup[data-position="top"] {
+    top: calc(env(safe-area-inset-top, 0px) + 14px);
+}
+
+.bgk-popup[data-position="center"] {
+    top: 42%;
+}
+
+.bgk-popup[data-position="bottom"] {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 80px);
+}
+
+.bgk-popup img {
+    flex: 0 0 42px;
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    object-fit: cover;
+}
+
+.bgk-popup > div {
+    min-width: 0;
+}
+
+.bgk-popup b,
+.bgk-popup span {
+    display: block;
+    overflow-wrap: anywhere;
+}
+
+.bgk-popup b {
+    color: var(--bgk-accent, inherit);
+}
+
+.bgk-popup span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.bgk-recovered {
+    max-height: 50vh;
+    overflow: auto;
+    padding: 8px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    text-align: left;
+    white-space: pre-wrap;
+}
+
+@keyframes bgk-appear {
+    from {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bgk-popup {
+        animation: none;
+    }
+}

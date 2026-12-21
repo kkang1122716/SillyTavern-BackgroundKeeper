@@ -1,0 +1,78 @@
+/**
+ * Background Keeper - UI extension. Entry point: connects the parts and follows the life of the page.
+ */
+import { initBackGuard } from './backguard.js';
+import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
+import { installFetchHook, cancelAll, closePage, reopenPage, reconnectAll } from './keeper.js';
+import { flushPending, initNotifications, removePush } from './notify.js';
+import { checkRecovery } from './recovery.js';
+import { initSettings } from './settings.js';
+
+let activated = false;
+let hiddenAt = 0;
+
+/** A page in the background for longer than this may hold connections that are dead without knowing it. */
+const STALE_AFTER = 4000;
+
+export async function onActivate() {
+    if (activated) return;
+    activated = true;
+    getSettings();
+    // Installed first and without waiting: the other extensions wrap fetch around it, and keep seeing the
+    // original addresses and responses. Until the server plugin has answered, it passes everything through.
+    installFetchHook();
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            hiddenAt = Date.now();
+            return;
+        }
+        if (hiddenAt && Date.now() - hiddenAt > STALE_AFTER) reconnectAll();
+        hiddenAt = 0;
+        flushPending();
+        if (!state.ready) checkPlugin();
+        setTimeout(checkRecovery, 2500);
+    });
+    // Closing or reloading the tab fires this; the home button and switching apps don't.
+    window.addEventListener('pagehide', () => { if (getSettings().stopOnClose) closePage(); });
+    window.addEventListener('pageshow', (event) => { if (event.persisted) reopenPage(); });
+    window.addEventListener('beforeunload', () => {
+        state.unloading = true;
+        // The user may choose to stay
+        setTimeout(() => { state.unloading = false; }, 5000);
+    }, { capture: true });
+
+    const { eventSource, eventTypes, actions } = SillyTavern.getContext();
+    eventSource.on(eventTypes.CHAT_CHANGED, () => setTimeout(checkRecovery, 1500));
+    // Text completion requests don't say what they are for, so the last announced generation is remembered
+    eventSource.on(eventTypes.GENERATION_STARTED, (type, _options, dryRun) => { if (!dryRun) state.generationType = type || 'normal'; });
+    eventSource.on(eventTypes.GENERATE_AFTER_DATA, (_data, dryRun) => { if (!dryRun) state.textRequestType = state.generationType; });
+
+    initBackGuard();
+    initSettings();
+    actions?.register?.('bg-keeper:stop-all', {
+        place: 'wand', label: 'API 요청 모두 중지', icon: 'fa-hand', run: async () => {
+            const stopped = await cancelAll();
+            toastr.info(stopped ? `진행 중이던 요청 ${stopped}개를 중지했어요.` : '진행 중인 요청이 없어요.', 'Background Keeper');
+        },
+    });
+
+    eventSource.once(eventTypes.APP_READY, async () => {
+        await checkPlugin();
+        initNotifications();
+        setTimeout(checkRecovery, 1500);
+    });
+    await checkPlugin();
+}
+
+/** "Clean extension data" in SillyTavern's extension manager. */
+export async function onClean() {
+    const { extensionSettings, saveSettingsDebounced } = SillyTavern.getContext();
+    await removePush().catch(() => { });
+    const { sound, icon } = getSettings().notify;
+    for (const path of [sound.path, icon.path]) {
+        if (path) await post('/api/files/delete', { path }).catch(() => { });
+    }
+    delete extensionSettings[SETTINGS_KEY];
+    saveSettingsDebounced();
+}

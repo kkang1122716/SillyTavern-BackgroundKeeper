@@ -1,0 +1,121 @@
+/** Shared state, settings and small helpers. */
+
+export const BASE = '/api/plugins/bg-keeper';
+export const SETTINGS_KEY = 'background_keeper';
+/** Must match PROTOCOL in server/index.cjs. */
+const PROTOCOL = 1;
+
+/** The browser's own fetch, or whatever was there before this extension. */
+export const originalFetch = window.fetch.bind(window);
+
+/** crypto.randomUUID is missing on plain http addresses, which is how many phones reach SillyTavern. */
+export function newId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export const state = {
+    /** The server plugin is there and speaks the same version. */
+    ready: false,
+    /** @type {'checking'|'ready'|'missing'|'mismatch'|'offline'} */
+    plugin: 'checking',
+    boot: '',
+    /** @type {RegExp|null} */
+    paths: null,
+    /** @type {RegExp|null} */
+    hosts: null,
+    pageId: newId(),
+    unloading: false,
+    generationType: 'normal',
+    /** Type of the text completion request that is about to be sent, if it was announced. */
+    textRequestType: '',
+    /** Called when `plugin` changes. */
+    onChange: () => { },
+};
+
+const DEFAULTS = Object.freeze({
+    enabled: true,
+    external: true,
+    stopOnClose: true,
+    orphanMinutes: 30,
+    keepAwake: false,
+    backGuard: true,
+    notify: {
+        enabled: true,
+        /** 'sound' | 'both' | 'popup' */
+        mode: 'both',
+        whenVisible: false,
+        errors: true,
+        images: false,
+        /** 'default' | 'custom' */
+        style: 'default',
+        title: '{{char}}',
+        body: '{{preview}}',
+        icon: { source: 'app', path: '' },
+        sound: { source: 'chime', path: '', volume: 0.8 },
+        popup: { background: '#1f2430', text: '#f4f4f6', accent: '#8ab4ff', radius: 14, seconds: 6, position: 'top' },
+    },
+});
+
+function fill(target, defaults) {
+    for (const [key, value] of Object.entries(defaults)) {
+        if (value && typeof value === 'object') {
+            if (!target[key] || typeof target[key] !== 'object') target[key] = {};
+            fill(target[key], value);
+        } else if (typeof target[key] !== typeof value) {
+            target[key] = value;
+        }
+    }
+    return target;
+}
+
+export function getSettings() {
+    const { extensionSettings } = SillyTavern.getContext();
+    return fill(extensionSettings[SETTINGS_KEY] ??= {}, DEFAULTS);
+}
+
+export const saveSettings = () => SillyTavern.getContext().saveSettingsDebounced();
+
+export const jsonHeaders = () => SillyTavern.getContext().getRequestHeaders();
+
+/** POST with JSON, bypassing the hook. */
+export function post(url, body, options = {}) {
+    return originalFetch(url, { method: 'POST', headers: jsonHeaders(), body: JSON.stringify(body), ...options });
+}
+
+let checking = null;
+let retryTimer = null;
+
+/** Asks the server plugin who it is. Safe to call often. */
+export function checkPlugin() {
+    if (state.ready) return Promise.resolve();
+    checking ??= askPlugin().finally(() => {
+        checking = null;
+        state.onChange();
+    });
+    return checking;
+}
+
+async function askPlugin() {
+    clearTimeout(retryTimer);
+    try {
+        const response = await originalFetch(`${BASE}/info`, { headers: jsonHeaders(), cache: 'no-store', signal: AbortSignal.timeout?.(4000) });
+        if (!response.ok || !response.headers.get('content-type')?.includes('json')) {
+            state.plugin = 'missing';
+            return;
+        }
+        const info = await response.json();
+        if (info.protocol !== PROTOCOL) {
+            state.plugin = 'mismatch';
+            return;
+        }
+        state.boot = info.boot;
+        state.paths = new RegExp(info.paths);
+        state.hosts = new RegExp(info.hosts);
+        state.plugin = 'ready';
+        state.ready = true;
+    } catch (error) {
+        console.warn('[bg-keeper] The server plugin did not answer', error);
+        state.plugin = 'offline';
+        retryTimer = setTimeout(checkPlugin, 15000);
+    }
+}

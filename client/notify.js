@@ -1,0 +1,322 @@
+/** Notifications: sound, system notification, in-app popup, and push for suspended pages. */
+import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } from './core.js';
+
+const DEVICE_KEY = 'bg-keeper:device';
+const APP_ICON = '/img/apple-icon-192x192.png';
+const DEFAULT_TEXT = {
+    title: 'SillyTavern',
+    body: '{{char}}의 답장이 도착했어요.',
+    errorTitle: 'SillyTavern',
+    errorBody: '답장을 받지 못했어요: {{preview}}',
+};
+
+/** @type {ServiceWorkerRegistration|null} */
+let registration = null;
+/** @type {any} Notification that could not be shown while the page was hidden */
+let pending = null;
+
+/** Identifies this browser, so only the device that asked is notified. */
+function deviceId() {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) {
+        id = newId();
+        localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+}
+
+function getIcon() {
+    const { style, icon } = getSettings().notify;
+    if (style !== 'custom' || icon.source === 'app') return APP_ICON;
+    if (icon.source === 'upload') return icon.path || APP_ICON;
+    const { characters, characterId, getThumbnailUrl } = SillyTavern.getContext();
+    const avatar = characters?.[characterId]?.avatar;
+    return avatar && avatar !== 'none' ? new URL(getThumbnailUrl('avatar', avatar), location.origin).href : APP_ICON;
+}
+
+/** Everything the notification needs, fixed when the request starts. {{preview}} and {{time}} are filled in at the end. */
+export function describeNotification(kind) {
+    const { notify } = getSettings();
+    const { name1, name2 } = SillyTavern.getContext();
+    const custom = notify.style === 'custom';
+    const names = (text) => text.replaceAll('{{char}}', () => name2 || '캐릭터').replaceAll('{{user}}', () => name1 || '');
+    const isImage = kind === 'image';
+    return {
+        device: localStorage.getItem(DEVICE_KEY) ?? '',
+        title: names(custom ? notify.title || DEFAULT_TEXT.title : DEFAULT_TEXT.title),
+        body: isImage ? '이미지가 완성됐어요.' : names(custom ? notify.body : DEFAULT_TEXT.body),
+        errorTitle: DEFAULT_TEXT.errorTitle,
+        errorBody: DEFAULT_TEXT.errorBody,
+        icon: getIcon(),
+        tag: isImage ? 'bg-keeper-image' : 'bg-keeper-reply',
+        mode: notify.mode,
+        errors: notify.errors,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    };
+}
+
+function render(template, { preview = '', failure = '' } = {}) {
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const fill = (text) => text.replaceAll('{{preview}}', () => failure || preview).replaceAll('{{time}}', () => time);
+    return {
+        title: fill(failure ? template.errorTitle : template.title),
+        body: fill(failure ? template.errorBody : template.body),
+        icon: template.icon,
+        tag: template.tag,
+        mode: template.mode,
+    };
+}
+
+let doneTimer = null;
+
+/** A request of this page has finished while the page was running. */
+export function notifyDone(template, result) {
+    if (result.failure && !template.errors) return;
+    // Group chats and tool calls finish several in a row; the last one speaks for all
+    clearTimeout(doneTimer);
+    doneTimer = setTimeout(() => announce(render(template, result)), 700);
+}
+
+/** @param {{ title: string, body: string, icon: string, tag: string, mode: string }} message */
+async function announce(message, { force = false } = {}) {
+    const hidden = document.visibilityState === 'hidden';
+    if (!hidden && !force && !getSettings().notify.whenVisible) return;
+    const rang = message.mode !== 'popup' && await playSound();
+    if (!hidden) {
+        if (message.mode !== 'sound') showPopup(message);
+        return;
+    }
+    if (message.mode === 'sound' && rang) return;
+    const shown = await showSystemNotification(message, rang);
+    // Without permission (or on plain http) the popup waits until the user is back
+    if (!shown && message.mode !== 'sound') pending = message;
+}
+
+export function flushPending() {
+    if (!pending) return;
+    showPopup(pending);
+    pending = null;
+}
+
+async function showSystemNotification({ title, body, icon, tag, mode }, rang) {
+    if (!registration || globalThis.Notification?.permission !== 'granted') return false;
+    const silent = mode === 'popup' || rang;
+    try {
+        await registration.showNotification(title, { body, icon, badge: '/img/apple-icon-72x72.png', tag, renotify: !silent, silent });
+    } catch (error) {
+        console.warn('[bg-keeper] The notification could not be shown', error);
+        return false;
+    }
+    if (mode === 'sound') {
+        setTimeout(async () => (await registration.getNotifications({ tag })).forEach(x => x.close()), 3500);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Popup inside SillyTavern
+// ---------------------------------------------------------------------------
+
+export function showPopup({ title, body, icon }) {
+    const { style, popup } = getSettings().notify;
+    document.querySelector('.bgk-popup')?.remove();
+    const card = document.createElement('div');
+    card.className = 'bgk-popup';
+    card.setAttribute('role', 'status');
+    card.tabIndex = 0;
+    card.dataset.position = style === 'custom' ? popup.position : 'top';
+    if (style === 'custom') {
+        card.style.setProperty('--bgk-background', popup.background);
+        card.style.setProperty('--bgk-text', popup.text);
+        card.style.setProperty('--bgk-accent', popup.accent);
+        card.style.setProperty('--bgk-radius', `${popup.radius}px`);
+    }
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = icon;
+    image.addEventListener('error', () => image.remove());
+    const text = document.createElement('div');
+    const heading = document.createElement('b');
+    heading.textContent = title;
+    const content = document.createElement('span');
+    content.textContent = body;
+    text.append(heading, content);
+    card.append(image, text);
+    const close = () => card.remove();
+    card.addEventListener('click', close);
+    card.addEventListener('keydown', (event) => { if (['Enter', ' ', 'Escape'].includes(event.key)) close(); });
+    document.body.append(card);
+    setTimeout(close, (style === 'custom' ? popup.seconds : 6) * 1000);
+}
+
+// ---------------------------------------------------------------------------
+// Sound
+// ---------------------------------------------------------------------------
+
+const RATE = 22050;
+
+/** Builds a WAV file in memory. */
+function wav(seconds, sample) {
+    const count = Math.floor(seconds * RATE);
+    const view = new DataView(new ArrayBuffer(44 + count * 2));
+    const text = (offset, value) => [...value].forEach((char, i) => view.setUint8(offset + i, char.charCodeAt(0)));
+    text(0, 'RIFF'); view.setUint32(4, 36 + count * 2, true); text(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, RATE, true); view.setUint32(28, RATE * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, 'data'); view.setUint32(40, count * 2, true);
+    for (let i = 0; i < count; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample(i / RATE))) * 32767, true);
+    return URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
+}
+
+/** [start, frequency, how fast it fades] */
+const tones = (notes) => (t) => notes.reduce((sum, [start, frequency, fade]) => {
+    const at = t - start;
+    return at < 0 ? sum : sum + 0.4 * Math.min(1, at * 200) * Math.exp(-at * fade) * (Math.sin(2 * Math.PI * frequency * at) + 0.25 * Math.sin(4 * Math.PI * frequency * at));
+}, 0);
+
+const BUILT_IN = {
+    chime: () => wav(1.1, tones([[0, 880, 6], [0.16, 1174.7, 5]])),
+    bell: () => wav(1.6, tones([[0, 1318.5, 3.5]])),
+    soft: () => wav(1.2, tones([[0, 523.3, 5], [0.14, 659.3, 5], [0.28, 784, 4.5]])),
+    pop: () => wav(0.25, tones([[0, 620, 22], [0.06, 930, 25]])),
+};
+const soundUrls = {};
+
+function getSoundUrl() {
+    const { source, path } = getSettings().notify.sound;
+    if (source === 'upload' && path) return path;
+    if (source === 'sillytavern') return document.querySelector('#audio_message_sound')?.src || document.querySelector('#audio_message_sound source')?.src || '';
+    const name = Object.hasOwn(BUILT_IN, source) ? source : 'chime';
+    return soundUrls[name] ??= BUILT_IN[name]();
+}
+
+/** One element for all sounds: phones only allow sound from an element that was used during a tap once. */
+const player = new Audio();
+let unlocked = false;
+
+function unlock() {
+    if (unlocked) return;
+    unlocked = true;
+    player.src = getSoundUrl();
+    player.muted = true;
+    player.play().then(() => player.pause(), () => { unlocked = false; }).finally(() => {
+        player.muted = false;
+        if (!unlocked) return;
+        document.removeEventListener('click', unlock, true);
+    });
+}
+
+/** @returns {Promise<boolean>} Whether it could be heard */
+export async function playSound() {
+    try {
+        const url = getSoundUrl();
+        if (!url) return false;
+        if (player.src !== new URL(url, location.href).href) player.src = url;
+        player.muted = false;
+        player.volume = Math.min(1, Math.max(0, getSettings().notify.sound.volume));
+        player.currentTime = 0;
+        await player.play();
+        return true;
+    } catch (error) {
+        console.debug('[bg-keeper] The sound was not allowed to play', error);
+        return false;
+    }
+}
+
+/** @type {HTMLAudioElement|null} */
+let hum = null;
+
+/** Optional: a barely audible loop makes phones treat the page like a music player and let it run. */
+export function awakeWhile(busy) {
+    if (busy && getSettings().keepAwake) {
+        if (!hum) {
+            hum = new Audio(wav(8, () => (Math.random() - 0.5) * 0.0006));
+            hum.loop = true;
+        }
+        if (hum.paused) hum.play().catch(() => { });
+    } else {
+        hum?.pause();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Permission and push
+// ---------------------------------------------------------------------------
+
+/** @returns {'insecure'|'install'|'unsupported'|'denied'|'ask'|'granted'} */
+export function permissionState() {
+    if (!window.isSecureContext) return 'insecure';
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+        // iPhones offer notifications only to apps on the home screen
+        const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        return isApple ? 'install' : 'unsupported';
+    }
+    return Notification.permission === 'default' ? 'ask' : /** @type {'granted'|'denied'} */ (Notification.permission);
+}
+
+/** Must be called from a tap. */
+export async function askPermission() {
+    if (permissionState() === 'ask') await Notification.requestPermission();
+    await setupPush();
+    return permissionState();
+}
+
+async function setupPush() {
+    if (!state.ready || permissionState() !== 'granted') return false;
+    registration = await navigator.serviceWorker.register(`${BASE}/sw.js`, { scope: `${BASE}/` });
+    await activeWorker(registration);
+    if (!registration.pushManager) return false;
+    const { key } = await (await originalFetch(`${BASE}/push/key`, { headers: jsonHeaders(), cache: 'no-store' })).json();
+    let subscription = await registration.pushManager.getSubscription();
+    const current = subscription?.options?.applicationServerKey;
+    if (subscription && current && toBase64Url(current) !== key) {
+        // The server has a new key (new installation), which makes the old subscription useless
+        await subscription.unsubscribe();
+        subscription = null;
+    }
+    subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    const response = await post(`${BASE}/push/subscribe`, { device: deviceId(), subscription });
+    return response.ok;
+}
+
+function activeWorker({ active, installing, waiting }) {
+    if (active) return Promise.resolve();
+    const worker = installing ?? waiting;
+    return new Promise((resolve, reject) => worker?.addEventListener('statechange', () => {
+        if (worker.state === 'activated') resolve();
+        if (worker.state === 'redundant') reject(new Error('The notification worker could not start'));
+    }));
+}
+
+const toBase64Url = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+
+export function initNotifications() {
+    document.addEventListener('click', unlock, true);
+    if (getSettings().notify.enabled) setupPush().catch(error => console.warn('[bg-keeper] Push is not available', error)).finally(() => state.onChange());
+}
+
+export async function removePush() {
+    const existing = await navigator.serviceWorker?.getRegistration(`${BASE}/`);
+    // getRegistration also finds workers of a wider scope, which belong to someone else
+    if (existing?.scope.endsWith(`${BASE}/`)) {
+        await (await existing.pushManager?.getSubscription())?.unsubscribe();
+        await existing.unregister();
+    }
+    registration = null;
+    const device = localStorage.getItem(DEVICE_KEY);
+    localStorage.removeItem(DEVICE_KEY);
+    if (device && state.ready) await post(`${BASE}/push/unsubscribe`, { device });
+}
+
+const sample = () => render(describeNotification('chat'), { preview: '답장 미리보기가 여기에 나와요.' });
+
+/** Shows how it looks inside SillyTavern. */
+export const testPopup = () => announce(sample(), { force: true });
+
+/** Sends one the way a sleeping phone gets it. @returns {Promise<{ ok: boolean, message?: string }>} */
+export async function testPush() {
+    const ready = await setupPush();
+    if (!ready) return { ok: false, message: '이 브라우저는 푸시 알림을 등록하지 못했어요.' };
+    const response = await post(`${BASE}/push/test`, { device: deviceId(), message: sample() });
+    return response.ok ? response.json() : { ok: false, message: `HTTP ${response.status}` };
+}
