@@ -8,6 +8,8 @@ import { awakeWhile, describeNotification, notifyDone } from './notify.js';
 /** Tries without any progress before giving up. With the delays below this is about ten minutes. */
 const MAX_TRIES = 125;
 const MAX_DELAY = 5000;
+/** Nobody is looking, so save the battery. Coming back tries again at once. */
+const MAX_DELAY_HIDDEN = 15000;
 /** Refusals (session expired, ...) of a request the server already has. Waiting longer rarely helps. */
 const MAX_REFUSALS = 5;
 
@@ -98,16 +100,20 @@ class FinalError extends TypeError { }
 /** The server has already dropped a response that had been read to its end. */
 class GoneError extends FinalError { }
 
+const maxDelay = () => (document.visibilityState === 'hidden' ? MAX_DELAY_HIDDEN : MAX_DELAY);
+
 function wait(job, ms) {
     return new Promise((resolve) => {
         const done = () => {
             clearTimeout(timer);
             window.removeEventListener('online', done);
+            document.removeEventListener('visibilitychange', done);
             job.wake = null;
             resolve();
         };
         const timer = setTimeout(done, ms);
         window.addEventListener('online', done);
+        document.addEventListener('visibilitychange', done);
         job.wake = done;
     });
 }
@@ -237,7 +243,7 @@ async function connect(job, payload, signal) {
         }
         if (++tries > MAX_TRIES) throw new TypeError('Background Keeper: the server could not be reached.');
         // A connection that was cut on purpose (coming back from the background) is replaced at once
-        if (!job.connection.signal.aborted) await wait(job, Math.min(MAX_DELAY, 250 * 2 ** Math.min(tries, 6)));
+        if (!job.connection.signal.aborted) await wait(job, Math.min(maxDelay(), 250 * 2 ** Math.min(tries, 6)));
     }
 }
 
@@ -297,7 +303,7 @@ function relay(job, first, payload, signal, finish) {
             }
             idle = job.received > before ? 0 : idle + 1;
             if (idle > MAX_TRIES) throw new TypeError('Background Keeper: the server could not be reached.');
-            if (idle > 1) await wait(job, Math.min(MAX_DELAY, 250 * idle));
+            if (idle > 1) await wait(job, Math.min(maxDelay(), 250 * idle));
             if (cancelled) return;
             // connect() gives up here if the request was stopped meanwhile
             try {

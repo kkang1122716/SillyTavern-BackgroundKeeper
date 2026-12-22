@@ -116,6 +116,7 @@ async function askPlugin() {
     } catch (error) {
         console.warn('[bg-keeper] The server plugin did not answer', error);
         state.plugin = 'offline';
-        retryTimer = setTimeout(checkPlugin, 15000);
+        // Coming back to the page asks again by itself
+        retryTimer = setTimeout(() => { if (document.visibilityState !== 'hidden') checkPlugin(); }, 15000);
     }
 }

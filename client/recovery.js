@@ -67,6 +67,7 @@ function showRunning(job) {
         },
     });
     const poll = setInterval(async () => {
+        if (document.visibilityState === 'hidden') return;
         try {
             const response = await originalFetch(`${BASE}/jobs`, { headers: jsonHeaders(), cache: 'no-store' });
             const current = (await response.json()).find(x => x.id === job.id);
@@ -77,7 +78,7 @@ function showRunning(job) {
         } catch {
             // Next time
         }
-    }, 5000);
+    }, 10000);
 }
 
 async function offer(job) {

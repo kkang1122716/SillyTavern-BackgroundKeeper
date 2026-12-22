@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { EventEmitter } = require('node:events');
@@ -26,7 +27,8 @@ const BOOT = crypto.randomUUID();
 
 const MB = 1024 * 1024;
 const MAX_BODY = 500 * MB; // Same as SillyTavern
-const MAX_KEPT_BYTES = 256 * MB; // Finished responses that wait for a page
+/** Finished responses that wait for a page. Small rented servers have little memory: 1 GB of it means 51 MB here. */
+const MAX_KEPT_BYTES = Math.min(256 * MB, Math.max(32 * MB, os.totalmem() * 0.05));
 const FINISHED_TTL = 3 * 60 * 60 * 1000;
 /** Answer before proxies and tunnels give up on a silent request; the client simply asks again. */
 const HEAD_WAIT = 45 * 1000;
@@ -210,11 +212,12 @@ class Job extends EventEmitter {
 /** Forgets finished jobs that are too old, or too many to keep. Running jobs are never touched. */
 function trim() {
     let bytes = 0;
-    const finished = [...jobs.values()].filter(job => job.done).sort((a, b) => b.finishedAt - a.finishedAt);
+    const finished = [...jobs.values()].filter(job => job.done).sort((a, b) => Number(a.received) - Number(b.received) || b.finishedAt - a.finishedAt);
     for (const job of finished) {
         bytes += job.size;
         const expired = Date.now() - job.finishedAt > FINISHED_TTL;
-        if (job.viewers <= 0 && (expired || bytes > MAX_KEPT_BYTES)) jobs.delete(job.id);
+        // The newest one stays whatever its size: its page may only be asleep
+        if (job.viewers <= 0 && (expired || (bytes > MAX_KEPT_BYTES && job !== finished[0]))) jobs.delete(job.id);
     }
 }
 
@@ -314,7 +317,10 @@ function attach(job, offset, res) {
         if (closed) return;
         clearTimeout(waiting);
         for (const [name, value] of Object.entries(job.headers)) res.setHeader(name, value);
-        res.setHeader('Cache-Control', 'no-store, no-transform');
+        // SillyTavern compresses unless told otherwise. That saves traffic on images inside JSON, but would hold back
+        // the pieces of a streamed reply.
+        const compress = /^application\/json/i.test(job.contentType);
+        res.setHeader('Cache-Control', compress ? 'no-store' : 'no-store, no-transform');
         res.setHeader('X-Accel-Buffering', 'no');
         res.setHeader('X-BGK-Job', job.id);
         if (job.cancelled) res.setHeader('X-BGK-Cancelled', '1');
