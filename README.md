@@ -69,4 +69,4 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
 
 ## 라이선스
 
-[AGPL-3.0](LICENSE). [Sakura-Byte/SillyTavern-ResumableGen](https://github.com/Sakura-Byte/SillyTavern-ResumableGen)의 구조(서버 작업 + 이어받기)를 바탕으로 다시 작성했어요.
+[AGPL-3.0](LICENSE). 서버가 요청을 대신 받아두고 이어주는 방식은 [Sakura-Byte/SillyTavern-ResumableGen](https://github.com/Sakura-Byte/SillyTavern-ResumableGen)(AGPL-3.0)에서 배웠어요. 코드는 대부분 새로 작성했고, 나머지 기능은 이 확장에서 만들었어요.
