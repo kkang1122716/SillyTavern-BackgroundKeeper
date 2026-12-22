@@ -39,6 +39,41 @@ test('a long reply that hides its thoughts stays cheap to read', () => {
     assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
 });
 
+test('only replies that are clearly empty count as empty', () => {
+    const { ReplyDetector } = require('../server/empty.cjs');
+    const sse = (...events) => events.map(x => `data: ${JSON.stringify(x)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const isEmpty = (body) => {
+        const detector = new ReplyDetector();
+        // In small pieces, as they may arrive
+        const bytes = Buffer.from(body);
+        for (let i = 0; i < bytes.length; i += 7) detector.feed(bytes.subarray(i, i + 7));
+        return detector.end();
+    };
+    const delta = (content, more) => ({ choices: [{ delta: { content, ...more } }] });
+    for (const empty of [
+        '',
+        sse(delta(''), { choices: [{ delta: {}, finish_reason: 'content_filter' }] }),
+        sse(delta(' \n'), delta(null, { reasoning_content: 'hm' }), delta('', { tool_calls: [] })),
+        sse(delta('<thi'), delta('nk>a > b'), delta(' c</think>\n')),
+        sse(delta('<think>never ends')),
+        sse({ candidates: [{ content: { parts: [{ text: 'hm', thought: true }] }, finishReason: 'SAFETY' }] }),
+        sse({ promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } }),
+        sse({ type: 'message_start', message: { content: [] } }, { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'x' } }, { type: 'message_stop' }),
+        '{"choices":[{"message":{"content":""}}]}',
+        '{"error":{"message":"Google AI Studio Candidate text empty"}}',
+        '{"error":{"message":"Vertex AI API returned no candidate\\nPrompt was blocked due to : OTHER"}}',
+    ]) assert.equal(isEmpty(empty), true, empty);
+    for (const reply of [
+        sse(delta('네')), sse(delta('<think>x</think>'), delta('네')), sse(delta('<')), sse(delta('<b>')), sse(delta('3 < 5')),
+        sse(delta(null, { tool_calls: [{ id: 'a' }] })), sse(delta('', { images: [{}] })),
+        sse({ candidates: [{ content: { parts: [{ inlineData: { data: 'x' } }] } }] }),
+        sse({ type: 'content_block_start', content_block: { type: 'tool_use' } }), sse({ type: 'content_block_delta', delta: { text: 'Hi' } }),
+        sse({ token: 'Hi' }), sse({ type: 'some-new-format' }), sse({ error: { message: 'quota' } }),
+        '{"error":{"message":"quota"}}', '{"choices":[{"message":{"content":"ok"}}]}', '{"responseContent":{"parts":[{"inlineData":{}}]},"choices":[{"message":{"content":""}}]}',
+        'data without events', 'plain text', '<html>', 'data: not json\n\n',
+    ]) assert.equal(isEmpty(reply), false, reply);
+});
+
 test('only generation endpoints and known providers are accepted', () => {
     for (const good of ['/api/backends/chat-completions/generate', '/api/novelai/generate-image', '/api/google/generate-image', '/api/sd/comfy/generate',
         '/api/openrouter/image/generate', '/api/openai/chutes/generate-voice', '/api/provider-request/send',

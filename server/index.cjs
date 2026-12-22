@@ -16,12 +16,15 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { EventEmitter } = require('node:events');
 const { pathSource, hostSource, parseTarget } = require('./targets.cjs');
+const { ReplyDetector } = require('./empty.cjs');
 const { extractPreview } = require('./preview.cjs');
 const { PushStore } = require('./push.cjs');
 const { version } = require('../package.json');
 
 /** Must match PROTOCOL in client/index.js. */
 const PROTOCOL = 1;
+/** Endpoints whose replies can be recognized as empty. */
+const TEXT_PATHS = /^\/api\/(backends\/(chat-completions|text-completions|kobold)|novelai)\/generate$/;
 /** Changes with every server start, so the client knows that its jobs are gone. */
 const BOOT = crypto.randomUUID();
 
@@ -34,6 +37,8 @@ const FINISHED_TTL = 3 * 60 * 60 * 1000;
 const HEAD_WAIT = 45 * 1000;
 /** A page in the background gets a streamed reply in a few large pieces, so the phone can rest in between. */
 const HOLD_INTERVAL = 25 * 1000;
+/** Pause before an empty reply is asked for again. */
+const RETRY_DELAY = 1000;
 /** How long a page has to confirm a finished reply before it counts as asleep. */
 const PUSH_DELAY = 5 * 1000;
 /** A confirmed response stays a little longer, because the answer to the confirmation can get lost as well. */
@@ -74,6 +79,10 @@ class Job extends EventEmitter {
         this.info = meta.info ?? null;
         this.notify = meta.notify ?? null;
         this.orphanMs = Math.min(180, Math.max(1, Number(meta.orphanMinutes) || 30)) * 60 * 1000;
+        /** How often an empty reply may be asked for again, and how often it was */
+        this.maxRetries = !target.external && TEXT_PATHS.test(target.url.pathname) ? Math.min(5, Math.max(0, Math.floor(Number(meta.retries)) || 0)) : 0;
+        this.retries = 0;
+        this.empty = false;
         this.createdAt = Date.now();
         this.finishedAt = 0;
         this.status = 0;
@@ -206,7 +215,7 @@ class Job extends EventEmitter {
         return {
             id: this.id, page: this.page, kind: this.kind, info: this.info, target: this.target.url.pathname,
             createdAt: this.createdAt, finishedAt: this.finishedAt, done: this.done, status: this.status,
-            size: this.size, error: this.error, cancelled: this.cancelled, received: this.received, attached: this.viewers > 0,
+            size: this.size, error: this.error, cancelled: this.cancelled, retries: this.retries, received: this.received, attached: this.viewers > 0,
         };
     }
 }
@@ -225,6 +234,54 @@ function trim() {
 
 const isLoopback = (address) => address === '::1' || address.startsWith('127.');
 
+/** Stands between a response and its job, and keeps it back until there is a reply in it. */
+class Trial {
+    constructor(job, again) {
+        this.job = job;
+        this.again = again;
+        this.detector = new ReplyDetector();
+        this.head = (...head) => {
+            this.saved = head;
+            // Errors are passed on as they are
+            if (head[0] !== 200) this.release();
+        };
+        this.chunks = [];
+        this.released = false;
+    }
+
+    release() {
+        if (this.released) return;
+        this.released = true;
+        if (this.saved) this.job.head(...this.saved);
+        for (const chunk of this.chunks) this.job.push(chunk);
+        this.chunks = [];
+    }
+
+    push(chunk) {
+        if (this.released) return this.job.push(chunk);
+        this.chunks.push(chunk);
+        this.detector.feed(chunk);
+        if (this.detector.found) this.release();
+    }
+
+    finish(error = '') {
+        if (this.ended) return;
+        this.ended = true;
+        const { job } = this;
+        const empty = !this.released && !error && !!this.saved && this.detector.end();
+        if (empty && !job.done && job.retries < job.maxRetries) {
+            job.retries++;
+            console.log(`[bg-keeper] Empty reply, asking again (${job.retries}/${job.maxRetries})`);
+            job.request = null;
+            setTimeout(() => { if (!job.done) this.again(); }, RETRY_DELAY).unref?.();
+            return;
+        }
+        job.empty = empty;
+        this.release();
+        job.finish(error);
+    }
+}
+
 /** Sends the request and fills the job with the response. */
 function run(job, req, body, clientHeaders) {
     const headers = {};
@@ -236,9 +293,10 @@ function run(job, req, body, clientHeaders) {
     headers['content-length'] = body.length;
 
     const receive = (request, onConnectionError) => {
+        const sink = job.maxRetries ? new Trial(job, send) : job;
         job.request = request;
         request.on('response', (response) => {
-            job.head(response.statusCode ?? 502, response.statusMessage, response.headers);
+            sink.head(response.statusCode ?? 502, response.statusMessage, response.headers);
             let stream = response;
             const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
             const decoder = { gzip: zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress }[encoding];
@@ -246,30 +304,32 @@ function run(job, req, body, clientHeaders) {
                 stream = decoder();
                 response.pipe(stream);
                 stream.on('error', (error) => {
-                    job.finish(error.message);
+                    sink.finish(error.message);
                     response.destroy();
                 });
             }
-            stream.on('data', (chunk) => job.push(chunk));
-            stream.on('end', () => job.finish(''));
-            response.on('error', (error) => job.finish(error.message));
-            response.on('aborted', () => job.finish('connection lost'));
+            stream.on('data', (chunk) => sink.push(chunk));
+            stream.on('end', () => sink.finish(''));
+            response.on('error', (error) => sink.finish(error.message));
+            response.on('aborted', () => sink.finish('connection lost'));
         });
         request.on('error', (error) => {
             if (job.done || onConnectionError?.(error)) return;
-            job.finish(error.message);
+            sink.finish(error.message);
         });
         request.end(body);
     };
 
     const { url, external } = job.target;
+    // Also used to ask again, when the page's own connection may be long gone
+    const send = () => (external ? receive(https.request(url, { method: 'POST', headers })) : attempt());
     if (external) {
         for (const name of ['origin', 'referer', 'user-agent']) {
             if (req.headers[name]) headers[name] ??= req.headers[name];
         }
         delete headers['x-csrf-token'];
         // Uses SillyTavern's global agent, and with it the configured proxy and private address filter
-        return receive(https.request(url, { method: 'POST', headers }));
+        return send();
     }
 
     // The session is always the one of this very request, never something the page passed along
@@ -282,7 +342,7 @@ function run(job, req, body, clientHeaders) {
     // Loopback is whitelisted by default. The address the browser used is the second choice.
     const hosts = isLoopback(local) ? [local] : [local.includes(':') ? '::1' : '127.0.0.1', local];
     const port = req.socket.localPort;
-    const attempt = (index) => {
+    const attempt = (index = 0) => {
         const transport = secure ? https : http;
         receive(transport.request({
             host: hosts[index], port, method: 'POST', path: url.pathname + url.search, headers,
@@ -297,7 +357,7 @@ function run(job, req, body, clientHeaders) {
             return true;
         });
     };
-    attempt(0);
+    send();
 }
 
 /** Relays a job to a page, starting at a byte offset. */
@@ -469,7 +529,7 @@ async function init(router) {
         if (!job.done || !(Number(req.body?.bytes) >= job.size)) return res.json({ complete: false });
         job.received = true;
         const { text, failure } = job.notify ? job.outcome() : { text: '', failure: '' };
-        res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure });
+        res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure, retries: job.retries, empty: job.empty });
         // Chat replies stay until the chat is saved, in case the page dies before that
         if (job.kind !== 'chat') setTimeout(() => jobs.delete(job.id), CONFIRMED_TTL).unref?.();
     });

@@ -38,6 +38,8 @@ const DEFAULTS = Object.freeze({
     stopOnClose: true,
     orphanMinutes: 30,
     keepAwake: false,
+    /** Ask again when a reply comes back empty */
+    retry: { enabled: false, max: 2, extensions: false },
     backGuard: true,
     notify: {
         enabled: true,

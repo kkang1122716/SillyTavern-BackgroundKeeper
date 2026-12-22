@@ -3,6 +3,9 @@ import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } fro
 
 const DEVICE_KEY = 'bg-keeper:device';
 const APP_ICON = '/img/apple-icon-192x192.png';
+/** Pixel art in client/icons */
+export const PICTURES = { cat: '고양이', rabbit: '토끼', dog: '강아지', asteroid: '소행성', star: '별똥별', heart: '하트' };
+export const pictureUrl = (name) => new URL(`./icons/${name}.png`, import.meta.url).href;
 const DEFAULT_TEXT = {
     title: 'SillyTavern',
     body: '{{char}}의 답장이 도착했어요.',
@@ -29,6 +32,7 @@ function getIcon() {
     const { style, icon } = getSettings().notify;
     if (style !== 'custom' || icon.source === 'app') return APP_ICON;
     if (icon.source === 'upload') return icon.path || APP_ICON;
+    if (Object.hasOwn(PICTURES, icon.source)) return pictureUrl(icon.source);
     const { characters, characterId, getThumbnailUrl } = SillyTavern.getContext();
     const avatar = characters?.[characterId]?.avatar;
     return avatar && avatar !== 'none' ? new URL(getThumbnailUrl('avatar', avatar), location.origin).href : APP_ICON;

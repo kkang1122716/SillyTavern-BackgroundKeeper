@@ -2,7 +2,7 @@
 import { disarm } from './backguard.js';
 import { getSettings, post, saveSettings, state } from './core.js';
 import { cancelAll } from './keeper.js';
-import { askPermission, awakeWhile, permissionState, playSound, testPopup, testPush } from './notify.js';
+import { askPermission, awakeWhile, permissionState, PICTURES, pictureUrl, playSound, testPopup, testPush } from './notify.js';
 
 const TITLE = 'Background Keeper';
 
@@ -51,7 +51,8 @@ const HTML = `
                 <label class="bgk-row"><span>제목</span><input class="text_pole" type="text" maxlength="100" data-bgk="notify.title"></label>
                 <label class="bgk-row"><span>내용</span><input class="text_pole" type="text" maxlength="300" data-bgk="notify.body"></label>
                 ${hint('쓸 수 있는 말: <code>{{char}}</code> 캐릭터, <code>{{user}}</code> 나, <code>{{preview}}</code> 답장 앞부분, <code>{{time}}</code> 시각. 답장 앞부분은 잠금 화면에도 보일 수 있어요.')}
-                ${select('notify.icon.source', '아이콘', { app: '실리태번', character: '캐릭터', upload: '내 이미지' })}
+                ${select('notify.icon.source', '아이콘', { app: '실리태번', character: '캐릭터', upload: '내 이미지', ...PICTURES })}
+                <div class="bgk-pictures">${Object.entries(PICTURES).map(([name, label]) => `<button type="button" data-bgk-picture="${name}" title="${label}"><img src="${pictureUrl(name)}" alt="${label}" loading="lazy"></button>`).join('')}</div>
                 <div data-bgk-when="notify.icon.source=upload">
                     ${button('icon', 'fa-image', '이미지 고르기')}
                 </div>
@@ -67,6 +68,13 @@ const HTML = `
                 ${button('test', 'fa-eye', '미리보기')}
                 ${button('push', 'fa-mobile-screen', '폰 알림 테스트')}
             </div>
+        </div>
+        <hr>
+        ${check('retry.enabled', '빈 답장이 오면 자동으로 다시 요청')}
+        <div data-bgk-when="retry.enabled">
+            ${number('retry.max', '최대 몇 번 더 (1~5)', 1, 5)}
+            ${check('retry.extensions', '다른 확장의 요청에도 적용')}
+            ${hint('다시 요청할 때마다 요금이 더 나갈 수 있어요. 오류가 난 요청은 다시 보내지 않아요. 켜면 생각(추론) 과정은 본문이 시작될 때 한꺼번에 나와요.')}
         </div>
         <hr>
         ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
@@ -119,6 +127,7 @@ export function initSettings() {
         root.querySelectorAll('[data-bgk-when]').forEach(x => { x.hidden = !matches(x.dataset.bgkWhen); });
         root.querySelectorAll('[data-bgk-unless]').forEach(x => { x.hidden = matches(x.dataset.bgkUnless); });
         setStatus('plugin', PLUGIN_TEXT[state.plugin]);
+        root.querySelectorAll('[data-bgk-picture]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.bgkPicture === read('notify.icon.source'))));
         const permission = permissionState();
         setStatus('permission', PERMISSION_TEXT[permission]);
         root.querySelector('[data-bgk-action="permission"]').hidden = permission !== 'ask';
@@ -140,6 +149,14 @@ export function initSettings() {
             if (path === 'keepAwake' && !value) awakeWhile(false);
             if (path === 'notify.sound.source' && (value !== 'upload' || read('notify.sound.path'))) playSound();
             refresh();
+        });
+    }
+
+    for (const picture of root.querySelectorAll('[data-bgk-picture]')) {
+        picture.addEventListener('click', () => {
+            const select = root.querySelector('[data-bgk="notify.icon.source"]');
+            select.value = picture.dataset.bgkPicture;
+            select.dispatchEvent(new Event('input'));
         });
     }
 

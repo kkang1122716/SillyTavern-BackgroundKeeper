@@ -137,3 +137,30 @@
         animation: none;
     }
 }
+
+.bgk-pictures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 4px 0;
+}
+
+.bgk-pictures button {
+    padding: 2px;
+    border: 2px solid transparent;
+    border-radius: 10px;
+    background: none;
+    cursor: pointer;
+}
+
+.bgk-pictures button[aria-pressed="true"] {
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+.bgk-pictures img {
+    display: block;
+    width: 40px;
+    height: 40px;
+    border-radius: 7px;
+    image-rendering: pixelated;
+}

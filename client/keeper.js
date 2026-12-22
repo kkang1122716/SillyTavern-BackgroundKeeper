@@ -162,6 +162,7 @@ async function keptFetch(input, init, url) {
         info: kind === 'chat' ? describeChat(type, url) : null,
         notify: job.notify,
         orphanMinutes: settings.orphanMinutes,
+        retries: settings.retry.enabled && (kind === 'chat' || settings.retry.extensions) ? settings.retry.max : 0,
     }));
     const length = new DataView(new ArrayBuffer(4));
     length.setUint32(0, meta.byteLength);
@@ -349,6 +350,7 @@ async function confirm(job) {
     if (!response.ok) throw new TypeError(`HTTP ${response.status}`);
     const result = await response.json();
     if (result.complete) {
+        if (result.retries) toastr.info(`빈 답장이 와서 ${result.retries}번 다시 요청했어요.${result.empty ? ' 그래도 비어 있어요.' : ''}`, 'Background Keeper');
         if (job.notify && !result.pushed) notifyDone(job.notify, result);
         if (job.kind === 'chat') forgetWhenSaved(job.id);
     }
