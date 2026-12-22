@@ -28,6 +28,8 @@ export const state = {
     generationType: 'normal',
     /** Type of the text completion request that is about to be sent, if it was announced. */
     textRequestType: '',
+    /** @type {{ ok: boolean, text: string }|null} How the page fared in the background */
+    lastTrip: null,
     /** Called when `plugin` changes. */
     onChange: () => { },
 };

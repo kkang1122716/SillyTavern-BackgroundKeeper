@@ -231,7 +231,6 @@ export async function playSound() {
 
 /** @type {HTMLAudioElement|null} */
 let hum = null;
-
 let humTimer = null;
 /** Extensions start their own requests a moment after a reply (pictures, translation). The page has to live to do so. */
 const STAY_AWAKE = 20000;
@@ -243,12 +242,69 @@ export function awakeWhile(busy) {
         if (!hum) {
             hum = new Audio(wav(8, () => (Math.random() - 0.5) * 0.0006));
             hum.loop = true;
+            // Another app took over the sound, for example
+            hum.addEventListener('pause', () => { if (trip && hum.dataset.on) trip.sound = '도중에 멈췄어요'; });
         }
-        if (hum.paused) hum.play().catch(() => { });
+        hum.dataset.on = '1';
+        if (hum.paused) {
+            hum.play().then(() => {
+                // Shown by the phone like a song, so it is visible that it works
+                if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: '답장을 기다리는 중', artist: 'SillyTavern' });
+                if (trip) trip.sound = '';
+            }, (error) => {
+                humError = error.name;
+                if (trip) trip.sound = `재생하지 못했어요 (${error.name})`;
+            });
+        }
     } else if (hum && !hum.paused) {
-        humTimer = setTimeout(() => hum.pause(), getSettings().keepAwake ? STAY_AWAKE : 0);
+        humTimer = setTimeout(rest, getSettings().keepAwake ? STAY_AWAKE : 0);
     }
 }
+
+function rest() {
+    delete hum.dataset.on;
+    hum.pause();
+    if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+    endTrip();
+}
+
+// What the phone did with the page while it was in the background. Only the phone itself can tell.
+
+/** A pause this long means that the page was put to sleep. */
+const ASLEEP = 15000;
+/** @type {{ start: number, last: number, sleptAfter: number|null, sound: string, timer: any }|null} */
+let trip = null;
+let humError = '';
+
+function lookAtClock() {
+    const now = Date.now();
+    if (now - trip.last > ASLEEP) trip.sleptAfter ??= trip.last - trip.start;
+    trip.last = now;
+}
+
+function endTrip() {
+    if (!trip) return;
+    clearInterval(trip.timer);
+    lookAtClock();
+    const seconds = (ms) => (ms < 60000 ? `${Math.round(ms / 1000)}초` : `${Math.floor(ms / 60000)}분 ${Math.round(ms % 60000 / 1000)}초`);
+    const total = trip.last - trip.start;
+    // Too short to say anything
+    if (total > 5000) {
+        const sound = trip.sound ? ` 무음: ${trip.sound}.` : ' 무음은 재생됐어요.';
+        state.lastTrip = trip.sleptAfter === null
+            ? { ok: true, text: `지난번 백그라운드 ${seconds(total)} 동안 계속 깨어 있었어요.${sound}` }
+            : { ok: false, text: `지난번 백그라운드에서 ${seconds(trip.sleptAfter)} 만에 폰이 화면을 재웠어요.${sound}` };
+    }
+    trip = null;
+    state.onChange();
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') return endTrip();
+    if (trip || !hum?.dataset.on) return;
+    const now = Date.now();
+    trip = { start: now, last: now, sleptAfter: null, sound: hum.paused ? (humError ? `재생하지 못했어요 (${humError})` : '재생되지 않았어요') : '', timer: setInterval(lookAtClock, 1000) };
+});
 
 // ---------------------------------------------------------------------------
 // Permission and push

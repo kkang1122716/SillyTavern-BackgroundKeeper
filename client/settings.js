@@ -80,6 +80,7 @@ const HTML = `
         ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
         ${check('keepAwake', '백그라운드에서 다음 요청까지 이어 가기 (무음 재생)')}
         ${hint('답장이 온 뒤 다른 확장이 보내는 이미지·번역 같은 요청은 화면이 깨어 있어야 나가요. 켜면 답장을 기다리는 동안과 그 뒤 20초 동안 무음을 틀어서 폰이 화면을 재우지 않게 해요. 듣던 음악이 멈출 수 있고 배터리를 조금 더 써요.')}
+        <div class="bgk-status" data-bgk-status="trip"></div>
     </div>
 </div>`;
 
@@ -128,6 +129,9 @@ export function initSettings() {
         root.querySelectorAll('[data-bgk-unless]').forEach(x => { x.hidden = matches(x.dataset.bgkUnless); });
         setStatus('plugin', PLUGIN_TEXT[state.plugin]);
         root.querySelectorAll('[data-bgk-picture]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.bgkPicture === read('notify.icon.source'))));
+        const trip = read('keepAwake') ? state.lastTrip : null;
+        root.querySelector('[data-bgk-status="trip"]').hidden = !trip;
+        if (trip) setStatus('trip', [trip.ok ? 'ok' : 'bad', trip.text]);
         const permission = permissionState();
         setStatus('permission', PERMISSION_TEXT[permission]);
         root.querySelector('[data-bgk-action="permission"]').hidden = permission !== 'ask';
