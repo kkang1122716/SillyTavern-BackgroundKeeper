@@ -228,16 +228,21 @@ export async function playSound() {
 /** @type {HTMLAudioElement|null} */
 let hum = null;
 
+let humTimer = null;
+/** Extensions start their own requests a moment after a reply (pictures, translation). The page has to live to do so. */
+const STAY_AWAKE = 20000;
+
 /** Optional: a barely audible loop makes phones treat the page like a music player and let it run. */
 export function awakeWhile(busy) {
+    clearTimeout(humTimer);
     if (busy && getSettings().keepAwake) {
         if (!hum) {
             hum = new Audio(wav(8, () => (Math.random() - 0.5) * 0.0006));
             hum.loop = true;
         }
         if (hum.paused) hum.play().catch(() => { });
-    } else {
-        hum?.pause();
+    } else if (hum && !hum.paused) {
+        humTimer = setTimeout(() => hum.pause(), getSettings().keepAwake ? STAY_AWAKE : 0);
     }
 }
 
