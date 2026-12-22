@@ -41,14 +41,16 @@ export function describeNotification(kind) {
     const custom = notify.style === 'custom';
     const names = (text) => text.replaceAll('{{char}}', () => name2 || '캐릭터').replaceAll('{{user}}', () => name1 || '');
     const isImage = kind === 'image';
+    // Often JSON meant for the extension, so nothing of it is shown
+    const isExtension = kind === 'other' || kind === 'quiet';
     return {
         device: localStorage.getItem(DEVICE_KEY) ?? '',
         title: names(custom ? notify.title || DEFAULT_TEXT.title : DEFAULT_TEXT.title),
-        body: isImage ? '이미지가 완성됐어요.' : names(custom ? notify.body : DEFAULT_TEXT.body),
+        body: isImage ? '이미지가 완성됐어요.' : isExtension ? '확장이 기다리던 답변이 도착했어요.' : names(custom ? notify.body : DEFAULT_TEXT.body),
         errorTitle: DEFAULT_TEXT.errorTitle,
         errorBody: DEFAULT_TEXT.errorBody,
         icon: getIcon(),
-        tag: isImage ? 'bg-keeper-image' : 'bg-keeper-reply',
+        tag: isImage ? 'bg-keeper-image' : isExtension ? 'bg-keeper-extension' : 'bg-keeper-reply',
         mode: notify.mode,
         errors: notify.errors,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,

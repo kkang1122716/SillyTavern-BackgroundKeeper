@@ -36,6 +36,8 @@ const HTML = `
             ${check('notify.whenVisible', '실리태번을 보고 있을 때도 알림')}
             ${check('notify.errors', '오류가 났을 때도 알림')}
             ${check('notify.images', '이미지·영상이 완성됐을 때도 알림')}
+            ${check('notify.extensions', '다른 확장이 요청한 답변이 왔을 때도 알림')}
+            ${hint('번역·요약처럼 확장이 알아서 보낸 요청에도 울려요.')}
             <div data-bgk-unless="notify.mode=popup">
                 ${select('notify.sound.source', '소리', { chime: '딩동', bell: '종', soft: '부드럽게', pop: '톡', sillytavern: '실리태번 기본음', upload: '내 파일' })}
                 <div data-bgk-when="notify.sound.source=upload">

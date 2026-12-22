@@ -46,6 +46,8 @@ const DEFAULTS = Object.freeze({
         whenVisible: false,
         errors: true,
         images: false,
+        /** Answers that other extensions asked an AI for */
+        extensions: false,
         /** 'default' | 'custom' */
         style: 'default',
         title: '{{char}}',

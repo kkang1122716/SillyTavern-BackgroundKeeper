@@ -133,7 +133,14 @@ async function keptFetch(input, init, url) {
 
     const settings = getSettings();
     const { kind, type } = classify(url, body);
-    const announce = settings.notify.enabled && (kind === 'chat' || (kind === 'image' && settings.notify.images));
+    const wanted = {
+        chat: true,
+        image: settings.notify.images,
+        // Not for vectors, translation services and the like
+        other: settings.notify.extensions && /\/generate$/.test(url.pathname),
+        quiet: settings.notify.extensions,
+    };
+    const announce = settings.notify.enabled && wanted[kind];
     /** @type {Kept} */
     const job = {
         id: newId(), kind, notify: announce ? describeNotification(kind) : null,
