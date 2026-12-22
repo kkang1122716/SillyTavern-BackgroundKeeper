@@ -235,12 +235,18 @@ let humTimer = null;
 /** Extensions start their own requests a moment after a reply (pictures, translation). The page has to live to do so. */
 const STAY_AWAKE = 20000;
 
+/**
+ * Browsers on Android freeze a page after one minute in the background, unless it plays a sound of at least -72 dB.
+ * This is -49 dB, but at 30 Hz, which phone speakers can't play and ears hardly hear.
+ */
+const HUM_LEVEL = 0.005;
+
 /** Optional: a barely audible loop makes phones treat the page like a music player and let it run. */
 export function awakeWhile(busy) {
     clearTimeout(humTimer);
     if (busy && getSettings().keepAwake) {
         if (!hum) {
-            hum = new Audio(wav(8, () => (Math.random() - 0.5) * 0.0006));
+            hum = new Audio(wav(8, t => HUM_LEVEL * Math.sin(2 * Math.PI * 30 * t)));
             hum.loop = true;
             // Another app took over the sound, for example
             hum.addEventListener('pause', () => { if (trip && hum.dataset.on) trip.sound = '도중에 멈췄어요'; });
