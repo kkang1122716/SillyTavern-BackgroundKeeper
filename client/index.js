@@ -3,7 +3,7 @@
  */
 import { initBackGuard } from './backguard.js';
 import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
-import { installFetchHook, cancelAll, closePage, reopenPage, reconnectAll } from './keeper.js';
+import { installFetchHook, cancelAll, closePage, reopenPage, holdReplies, reconnect } from './keeper.js';
 import { flushPending, initNotifications, removePush } from './notify.js';
 import { checkRecovery } from './recovery.js';
 import { initSettings } from './settings.js';
@@ -25,9 +25,11 @@ export async function onActivate() {
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
             hiddenAt = Date.now();
+            // Not for a quick look elsewhere
+            setTimeout(holdReplies, 1000);
             return;
         }
-        if (hiddenAt && Date.now() - hiddenAt > STALE_AFTER) reconnectAll();
+        reconnect(!!hiddenAt && Date.now() - hiddenAt > STALE_AFTER);
         hiddenAt = 0;
         flushPending();
         if (!state.ready) checkPlugin();

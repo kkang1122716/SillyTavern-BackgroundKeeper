@@ -32,6 +32,8 @@ const MAX_KEPT_BYTES = Math.min(256 * MB, Math.max(32 * MB, os.totalmem() * 0.05
 const FINISHED_TTL = 3 * 60 * 60 * 1000;
 /** Answer before proxies and tunnels give up on a silent request; the client simply asks again. */
 const HEAD_WAIT = 45 * 1000;
+/** A page in the background gets a streamed reply in a few large pieces, so the phone can rest in between. */
+const HOLD_INTERVAL = 25 * 1000;
 /** How long a page has to confirm a finished reply before it counts as asleep. */
 const PUSH_DELAY = 5 * 1000;
 /** A confirmed response stays a little longer, because the answer to the confirmation can get lost as well. */
@@ -299,19 +301,31 @@ function run(job, req, body, clientHeaders) {
 }
 
 /** Relays a job to a page, starting at a byte offset. */
-function attach(job, offset, res) {
+function attach(job, offset, res, hold = false) {
     let closed = false;
     let waiting = null;
-    const write = (chunk) => res.write(chunk);
+    let holding = null;
+    let held = [];
+    const flush = () => {
+        if (held.length) res.write(Buffer.concat(held));
+        held = [];
+    };
+    const write = (chunk) => { if (holding) held.push(chunk); else res.write(chunk); };
     const end = () => {
         // A stopped response must not look like a complete one
-        if (job.cancelled) res.destroy(); else res.end();
+        if (job.cancelled) {
+            res.destroy();
+        } else {
+            flush();
+            res.end();
+        }
         leave();
     };
     const leave = () => {
         if (closed) return;
         closed = true;
         clearTimeout(waiting);
+        clearInterval(holding);
         job.off('head', begin);
         job.off('data', write);
         job.off('end', end);
@@ -336,6 +350,7 @@ function attach(job, offset, res) {
             res.end();
             return leave();
         }
+        if (hold) holding = setInterval(flush, HOLD_INTERVAL);
         job.on('data', write);
         job.on('end', end);
     };
@@ -444,7 +459,7 @@ async function init(router) {
     router.get('/jobs/:id/stream', (req, res) => {
         if (cancelled.has(String(req.params.id))) return gone(res);
         const job = findJob(req, res);
-        if (job) attach(job, Math.max(0, Number.parseInt(String(req.query.offset), 10) || 0), res);
+        if (job) attach(job, Math.max(0, Number.parseInt(String(req.query.offset), 10) || 0), res, req.query.hold === '1');
     });
     // The page says how much it has. The answer tells it whether that is everything.
     router.post('/jobs/:id/received', (req, res) => {

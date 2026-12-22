@@ -23,6 +23,7 @@ const active = new Set();
  * @property {any} notify
  * @property {number} received Bytes received
  * @property {boolean} accepted The server has the request
+ * @property {boolean} held The server collects the reply and hands it over in large pieces
  * @property {boolean} ended The response has been read to its end
  * @property {AbortController|null} connection
  * @property {(() => void)|null} wake Ends the current waiting time
@@ -100,6 +101,12 @@ class FinalError extends TypeError { }
 /** The server has already dropped a response that had been read to its end. */
 class GoneError extends FinalError { }
 
+/**
+ * SillyTavern draws a reply word by word even when nobody sees it, which keeps a phone in a pocket as busy as one in
+ * use. Other extensions may watch for pauses in their streams, so only chat replies are treated this way.
+ */
+const shouldHold = (job) => job.kind === 'chat' && document.visibilityState === 'hidden';
+
 const maxDelay = () => (document.visibilityState === 'hidden' ? MAX_DELAY_HIDDEN : MAX_DELAY);
 
 function wait(job, ms) {
@@ -144,7 +151,7 @@ async function keptFetch(input, init, url) {
     /** @type {Kept} */
     const job = {
         id: newId(), kind, notify: announce ? describeNotification(kind) : null,
-        received: 0, accepted: false, ended: false, connection: null, wake: null, stopped: false,
+        received: 0, accepted: false, held: false, ended: false, connection: null, wake: null, stopped: false,
     };
     const meta = new TextEncoder().encode(JSON.stringify({
         id: job.id,
@@ -211,7 +218,8 @@ async function connect(job, payload, signal) {
         try {
             let response;
             if (job.accepted || sent) {
-                response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=${job.received}`, { headers: jsonHeaders(), ...options });
+                job.held = shouldHold(job);
+                response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=${job.received}${job.held ? '&hold=1' : ''}`, { headers: jsonHeaders(), ...options });
             } else {
                 sent = true;
                 response = await originalFetch(`${BASE}/run`, {
@@ -287,6 +295,8 @@ function relay(job, first, payload, signal, finish) {
         for (let idle = 0; ;) {
             const before = job.received;
             try {
+                // Went to the background while waiting for the first word
+                if (shouldHold(job) && !job.held) throw switchConnection(job);
                 const reader = response.body.getReader();
                 for (; ;) {
                     const { done, value } = await reader.read();
@@ -324,6 +334,12 @@ function relay(job, first, payload, signal, finish) {
     }
 }
 
+/** Ends the connection on purpose; the next one continues at the same byte. */
+function switchConnection(job) {
+    job.connection?.abort();
+    return new DOMException('Continues on another connection', 'AbortError');
+}
+
 /** Tells the server what has arrived, and learns whether that was everything. */
 async function confirm(job) {
     const response = await post(`${BASE}/jobs/${job.id}/received`, { bytes: job.received }, { signal: job.connection.signal });
@@ -349,9 +365,20 @@ function forgetWhenSaved(id) {
     setTimeout(check, 5000);
 }
 
-/** Coming back from the background: connections may look open but be dead, so all of them are replaced. */
-export function reconnectAll() {
+/** The page has gone to the background: lets the server collect the replies that are coming in. */
+export function holdReplies() {
     for (const job of active) {
+        if (job.accepted && !job.ended && !job.held && shouldHold(job)) switchConnection(job);
+    }
+}
+
+/**
+ * Back from the background. Held replies continue word by word. After a longer time connections may look open but be
+ * dead, so then all of them are replaced.
+ */
+export function reconnect(all) {
+    for (const job of active) {
+        if (!all && !job.held) continue;
         job.connection?.abort();
         job.wake?.();
     }
