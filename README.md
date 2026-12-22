@@ -48,6 +48,7 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
 - 채팅·텍스트: Claude, ChatGPT, Gemini(AI Studio), Vertex AI, DeepSeek, OpenRouter, NovelAI, 사용자 지정(Custom)·프록시 등 SillyTavern이 지원하는 전부
 - 이미지·영상: 나노바나나·Imagen·Veo, GPT Image, NovelAI, OpenRouter, Stable Diffusion·ComfyUI 등
 - 음성, 번역, 벡터 검색, 이미지 설명, 그리고 다른 확장이 SillyTavern을 거쳐 보내는 요청
+- 다른 서버 플러그인이 AI에 보내는 그림·분석 요청 (`/api/plugins/이름/generate…`, `/vertex`)
 - 확장이 OpenAI·Google·Anthropic·OpenRouter 등 알려진 AI 주소로 **직접** 보내는 요청 (끄기 가능)
 
 목록은 `server/targets.cjs` 한 곳에 있어요.
@@ -57,6 +58,7 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
 - 홈 버튼을 누르는 순간 **AI에 요청이 이미 나가 있어야** 해요. 프롬프트를 만드는 중이면 그 작업은 멈췄다가 돌아왔을 때 이어져요.
 - 최근 앱 목록에서 브라우저를 밀어서 끄면 브라우저가 알려줄 틈이 없을 수 있어요. 이때는 다시 열었을 때 뜨는 안내나 "API 요청 모두 중지"로 멈추고, 그냥 두면 정한 시간(기본 30분) 뒤 자동으로 멈춰요.
 - 받은 답장은 서버 메모리에만 있어요. SillyTavern을 끄면 사라져요. 안 찾아간 답장은 최대 3시간 보관해요.
+- 서버 플러그인이 탭을 닫아도 끝까지 하도록 만들어졌으면 그 요청은 여기서 멈출 수 없어요.
 - 원본 ResumableGen과 함께 쓰지 마세요. 하는 일이 같아요.
 - 그룹 채팅에서 복구하면 이미지는 빠지고 글만 들어가요.
 

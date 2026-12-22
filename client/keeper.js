@@ -60,7 +60,7 @@ function getTarget(input, init) {
 
 /** Finds out what a request is for. Only replies in the chat are announced and recovered. */
 function classify(url, body) {
-    if (/\/(generate-image|generate-video|image\/generate)$|^\/api\/sd\//.test(url.pathname)) return { kind: 'image' };
+    if (/\/(generate-image|generate-video|image\/generate)$|^\/api\/(sd\/|plugins\/[\w-]+\/generate$)/.test(url.pathname)) return { kind: 'image' };
     let type = '';
     if (url.pathname === '/api/backends/chat-completions/generate') {
         // SillyTavern puts the type first. Requests that extensions build themselves don't have one.

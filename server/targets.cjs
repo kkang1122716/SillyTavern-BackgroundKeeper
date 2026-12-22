@@ -25,6 +25,8 @@ const PATHS = [
     '/api/translate/[\\w-]+',
     // Requests of extensions through SillyTavern's keyed provider API (1.20+)
     '/api/provider-request/send',
+    // Other server plugins that ask an AI themselves
+    '/api/plugins/(?!bg-keeper/)[\\w-]+/(?:generate(?:-image|-video|-voice)?|vertex)',
 ];
 
 /** Providers that some extensions call straight from the browser. Nothing else is ever contacted. */

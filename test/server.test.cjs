@@ -42,10 +42,11 @@ test('a long reply that hides its thoughts stays cheap to read', () => {
 test('only generation endpoints and known providers are accepted', () => {
     for (const good of ['/api/backends/chat-completions/generate', '/api/novelai/generate-image', '/api/google/generate-image', '/api/sd/comfy/generate',
         '/api/openrouter/image/generate', '/api/openai/chutes/generate-voice', '/api/provider-request/send',
+        '/api/plugins/some-plugin/generate', '/api/plugins/some-plugin/vertex', '/api/plugins/other_plugin/generate-image',
         'https://generativelanguage.googleapis.com/v1beta/models/x:generateContent', 'https://us-central1-aiplatform.googleapis.com/v1/x', 'https://api.openai.com/v1/responses']) {
         assert.ok(parseTarget(good), good);
     }
-    for (const bad of ['/api/secrets/read', '/api/chats/save', '/api/sd/models', '/api/sd/../secrets/read', '//evil.com/api/sd/generate', '/\\evil.com/api/sd/generate',
+    for (const bad of ['/api/secrets/read', '/api/chats/save', '/api/sd/models', '/api/plugins/bg-keeper/generate', '/api/plugins/some-plugin/shutdown', '/api/plugins/some-plugin/files/delete', '/api/plugins/x/../../secrets/generate', '/api/sd/../secrets/read', '//evil.com/api/sd/generate', '/\\evil.com/api/sd/generate',
         'http://api.openai.com/v1', 'https://api.openai.com.evil.com/', 'https://evil.com/api.openai.com', 'https://api.openai.com:8443/', 'https://a:b@api.openai.com/',
         'http://127.0.0.1/api/sd/generate', '', null]) {
         assert.equal(parseTarget(bad), null, String(bad));
