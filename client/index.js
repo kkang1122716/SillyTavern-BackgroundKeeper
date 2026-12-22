@@ -14,6 +14,13 @@ let hiddenAt = 0;
 /** A page in the background for longer than this may hold connections that are dead without knowing it. */
 const STALE_AFTER = 4000;
 
+let recoverTimer = null;
+/** Several reasons to look in a row are one look. */
+function recoverSoon(delay) {
+    clearTimeout(recoverTimer);
+    recoverTimer = setTimeout(checkRecovery, delay);
+}
+
 export async function onActivate() {
     if (activated) return;
     activated = true;
@@ -33,7 +40,7 @@ export async function onActivate() {
         hiddenAt = 0;
         flushPending();
         if (!state.ready) checkPlugin();
-        setTimeout(checkRecovery, 2500);
+        recoverSoon(2500);
     });
     // Closing or reloading the tab fires this; the home button and switching apps don't.
     window.addEventListener('pagehide', () => { if (getSettings().stopOnClose) closePage(); });
@@ -45,7 +52,7 @@ export async function onActivate() {
     }, { capture: true });
 
     const { eventSource, eventTypes, actions } = SillyTavern.getContext();
-    eventSource.on(eventTypes.CHAT_CHANGED, () => setTimeout(checkRecovery, 1500));
+    eventSource.on(eventTypes.CHAT_CHANGED, () => recoverSoon(1500));
     // Text completion requests don't say what they are for, so the last announced generation is remembered
     eventSource.on(eventTypes.GENERATION_STARTED, (type, _options, dryRun) => { if (!dryRun) state.generationType = type || 'normal'; });
     eventSource.on(eventTypes.GENERATE_AFTER_DATA, (_data, dryRun) => { if (!dryRun) state.textRequestType = state.generationType; });
@@ -62,9 +69,10 @@ export async function onActivate() {
     eventSource.once(eventTypes.APP_READY, async () => {
         await checkPlugin();
         initNotifications();
-        setTimeout(checkRecovery, 1500);
+        recoverSoon(1500);
     });
-    await checkPlugin();
+    // Not waited for: SillyTavern starts extensions one after another, and the rest would wait for the network too
+    checkPlugin();
 }
 
 /** "Clean extension data" in SillyTavern's extension manager. */

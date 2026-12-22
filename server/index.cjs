@@ -146,6 +146,8 @@ class Job extends EventEmitter {
             this.emit('head');
         }
         this.done = true;
+        // A streamed reply is thousands of tiny pieces, each with its own overhead
+        if (this.chunks.length > 1 && this.size < 8 * MB) this.chunks = [Buffer.concat(this.chunks)];
         this.error = error;
         this.finishedAt = Date.now();
         this.request = null;
