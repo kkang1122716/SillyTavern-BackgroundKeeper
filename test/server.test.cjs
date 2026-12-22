@@ -65,3 +65,33 @@ test('push only goes to real push services', () => {
     assert.equal(store.subscribe('u', 'device-2', { endpoint: 'https://push.apple.com.evil.com/x', keys }), false);
     assert.equal(store.subscribe('u', 'device-2', { endpoint: 'https://web.push.apple.com/x', keys: {} }), false);
 });
+
+test("SillyTavern's private address filter does not block the server itself", async (t) => {
+    const http = require('node:http');
+    // Like SillyTavern's PrivateRequestAgent: one made without its options allows nothing
+    class Filter extends http.Agent {
+        constructor(options) { super(options); this.allowed = options?.allowed ?? false; }
+        createConnection(...args) {
+            if (!this.allowed) throw new Error('Blocked request to private IP address');
+            return super.createConnection(...args);
+        }
+    }
+    const original = http.globalAgent;
+    http.globalAgent = new Filter({ allowed: true });
+    globalThis.DATA_ROOT = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'bgk-'));
+    const plugin = require('../server/index.cjs');
+    const routes = {};
+    await plugin.init({ get() { }, post: (path, handler) => { routes[path] = handler; } });
+    const server = http.createServer((req, res) => {
+        if (req.url === '/run') return routes['/run'](req, res);
+        req.resume().on('end', () => res.end('the reply'));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { http.globalAgent = original; await plugin.exit(); server.close(); });
+
+    const meta = Buffer.from(JSON.stringify({ id: 'job-12345678', page: 'page-12345678', url: '/api/backends/chat-completions/generate', headers: {}, kind: 'other' }));
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(meta.length);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/run`, { method: 'POST', body: Buffer.concat([length, meta, Buffer.from('{}')]) });
+    assert.equal(await response.text(), 'the reply');
+});

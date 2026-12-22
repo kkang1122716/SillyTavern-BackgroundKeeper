@@ -281,8 +281,12 @@ function run(job, req, body, clientHeaders) {
     const hosts = isLoopback(local) ? [local] : [local.includes(':') ? '::1' : '127.0.0.1', local];
     const port = req.socket.localPort;
     const attempt = (index) => {
-        receive((secure ? https : http).request({
-            host: hosts[index], port, method: 'POST', path: url.pathname + url.search, headers, agent: false,
+        const transport = secure ? https : http;
+        receive(transport.request({
+            host: hosts[index], port, method: 'POST', path: url.pathname + url.search, headers,
+            // A plain agent. With "agent: false" Node makes a second one of SillyTavern's private address filter, without
+            // the addresses it allows, and this server itself would be blocked.
+            agent: new transport.Agent(),
             // Only ever this same server, whose own certificate is usually self-signed
             rejectUnauthorized: false,
         }), (error) => {
