@@ -4,6 +4,7 @@
  */
 import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } from './core.js';
 import { awakeWhile, describeNotification, notifyDone } from './notify.js';
+import { getSave, save } from './saves.js';
 
 /** Tries without any progress before giving up. With the delays below this is about ten minutes. */
 const MAX_TRIES = 125;
@@ -35,6 +36,8 @@ export function installFetchHook() {
     const hooked = function fetch(input, init) {
         let url = null;
         try {
+            const path = getSave(input, init);
+            if (path) return save(path, init);
             url = getTarget(input, init);
         } catch {
             // Not ours to judge; the browser reports what is wrong with it

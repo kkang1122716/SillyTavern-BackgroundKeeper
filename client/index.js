@@ -6,6 +6,7 @@ import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
 import { installFetchHook, cancelAll, closePage, reopenPage, holdReplies, reconnect } from './keeper.js';
 import { flushPending, initNotifications, removePush } from './notify.js';
 import { checkRecovery } from './recovery.js';
+import { resendSaves } from './saves.js';
 import { initSettings } from './settings.js';
 
 let activated = false;
@@ -36,7 +37,9 @@ export async function onActivate() {
             setTimeout(holdReplies, 1000);
             return;
         }
-        reconnect(!!hiddenAt && Date.now() - hiddenAt > STALE_AFTER);
+        const stale = !!hiddenAt && Date.now() - hiddenAt > STALE_AFTER;
+        reconnect(stale);
+        if (stale) resendSaves();
         hiddenAt = 0;
         flushPending();
         if (!state.ready) checkPlugin();

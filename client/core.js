@@ -43,6 +43,7 @@ const DEFAULTS = Object.freeze({
     /** Ask again when a reply comes back empty */
     retry: { enabled: false, max: 2, extensions: false },
     backGuard: true,
+    retrySaves: true,
     notify: {
         enabled: true,
         /** 'sound' | 'both' | 'popup' */
