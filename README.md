@@ -28,12 +28,27 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
    ```
    node plugins.js install https://github.com/kkang1122716/SillyTavern-BackgroundKeeper
    ```
+   Docker라면 `docker-compose.yml`이 있는 폴더의 `plugins`에 이 저장소를 `git clone` 하세요.
+
    명령어가 어려우면 GitHub의 Code → Download ZIP으로 받아, 압축을 푼 폴더를 `SillyTavern/plugins/`에 넣어도 돼요. 이 경우 업데이트는 직접 해야 해요.
-3. `SillyTavern/config.yaml`에서 `enableServerPlugins: false`를 `true`로 바꿔요.
+3. `SillyTavern/config.yaml`(Docker는 `config/config.yaml`)에서 `enableServerPlugins: false`를 `true`로 바꿔요.
 4. SillyTavern을 껐다가 다시 켜요. 검은 창에 `[bg-keeper] Background Keeper v… loaded`가 나오면 성공이에요.
 5. 확장 메뉴 → Background Keeper에서 "작동 중이에요."를 확인하고 **이 기기에서 알림 허용**을 눌러요.
 
 서버 플러그인은 SillyTavern을 켤 때 자동으로 업데이트돼요 (`enableServerPluginsAutoUpdate`, 기본 켜짐). "버전이 달라요"라고 나오면 확장도 업데이트하고 다시 켜세요. 서버 플러그인은 SillyTavern과 같은 권한으로 실행돼요.
+
+### 업데이트
+
+1. 서버: SillyTavern을 껐다 켜거나, `node plugins.js update` 후 다시 켜요.
+2. 확장: SillyTavern의 확장 관리에서 업데이트하고 페이지를 새로고침해요.
+
+### 안 될 때
+
+| 증상 | 확인할 것 |
+| --- | --- |
+| "서버 플러그인이 없어서…" | 2~4번을 했는지, 특히 **설치한 뒤 서버를 다시 켰는지** |
+| 답장 뒤의 이미지·번역이 백그라운드에서 안 이어짐 | "백그라운드에서 다음 요청까지 이어 가기"를 켜요. 그 아래에 지난번 결과가 나와요 |
+| 폰 알림이 안 옴 | 아래 조건, 브라우저와 폰의 알림 허용. Brave는 설정에서 푸시 메시징에 Google 서비스를 쓰는 항목도 켜야 해요 |
 
 ## 폰 알림이 되는 조건
 
@@ -54,6 +69,14 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
 - 확장이 OpenAI·Google·Anthropic·OpenRouter 등 알려진 AI 주소로 **직접** 보내는 요청 (끄기 가능)
 
 목록은 `server/targets.cjs` 한 곳에 있어요.
+
+## 개인정보와 보안
+
+- 채팅이나 API 키를 제작자나 다른 곳으로 보내지 않아요. 요청은 원래 가던 AI 회사로만 가요.
+- 폰 알림은 브라우저 회사의 푸시 서버를 거쳐요. 내용은 암호화되지만, 알림이 온 시각은 알 수 있어요.
+- 알림 내용에 `{{preview}}`를 쓰면 답장 앞부분이 잠금 화면에도 보일 수 있어요.
+- `data/_bg-keeper/push.json`에 알림용 비밀 키가 저장돼요. `data` 폴더를 남에게 주지 마세요.
+- SillyTavern을 인터넷에 열어 쓴다면 비밀번호를 꼭 켜세요.
 
 ## 알아둘 점
 

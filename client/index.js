@@ -22,6 +22,15 @@ function recoverSoon(delay) {
     recoverTimer = setTimeout(checkRecovery, delay);
 }
 
+/** Installing only the extension is an easy mistake, and nothing would tell. Said once per device. */
+function hintAtPlugin() {
+    const key = 'bg-keeper:hinted';
+    if (state.plugin === 'ready') return localStorage.removeItem(key);
+    if (state.plugin !== 'missing' || localStorage.getItem(key)) return;
+    localStorage.setItem(key, '1');
+    toastr.warning('서버 플러그인도 설치해야 요청을 유지할 수 있어요. 확장 메뉴 → Background Keeper에서 방법을 확인하세요.', 'Background Keeper', { timeOut: 15000 });
+}
+
 export async function onActivate() {
     if (activated) return;
     activated = true;
@@ -71,6 +80,7 @@ export async function onActivate() {
 
     eventSource.once(eventTypes.APP_READY, async () => {
         await checkPlugin();
+        hintAtPlugin();
         initNotifications();
         recoverSoon(1500);
     });
