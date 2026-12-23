@@ -36,21 +36,28 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
 
    명령어가 어려우면 GitHub의 Code → Download ZIP으로 받아, 압축을 푼 폴더를 `SillyTavern/plugins/`에 넣어도 돼요. 이 경우 업데이트는 직접 해야 해요.
 3. `SillyTavern/config.yaml`(Docker는 `config/config.yaml`)에서 `enableServerPlugins: false`를 `true`로 바꿔요.
-4. SillyTavern을 껐다가 다시 켜요. 검은 창에 `[bg-keeper] Paw Post v… loaded`가 나오면 성공이에요.
+4. **SillyTavern 서버를 재시작해요.** 브라우저 탭을 닫았다 여는 것으로는 안 돼요.
+   - pm2로 켜 둔 서버: `pm2 restart sillytavern` (이름이 다르면 `pm2 list`에 나온 이름으로)
+   - Termux·PC: SillyTavern이 돌아가는 검은 창에서 `Ctrl+C`로 끄고 다시 실행
+   - Docker: `docker compose restart`
+
+   서버 로그(검은 창)에 `[bg-keeper] Paw Post v… loaded`가 나오면 성공이에요.
 5. 확장 메뉴 → 답장 배달부에서 "작동 중이에요."를 확인하고 **이 기기에서 알림 허용**을 눌러요.
 
 Git으로 설치한 서버 플러그인은 SillyTavern을 켤 때 자동으로 업데이트돼요 (`enableServerPluginsAutoUpdate`, 기본 켜짐). "버전이 달라요"라고 나오면 확장도 업데이트하고 다시 켜세요. 서버 플러그인은 SillyTavern과 같은 권한으로 실행돼요.
 
+설명이 어려우면 이 저장소를 Code → Download ZIP으로 받아 ChatGPT, Claude, Gemini 같은 AI 공식 사이트에 올리고 물어봐도 돼요. 비밀번호나 API 키는 올리지 마세요.
+
 ### 업데이트
 
-1. 서버: SillyTavern을 껐다 켜거나, `node plugins.js update` 후 다시 켜요.
+1. 서버: SillyTavern 서버를 재시작하거나, `node plugins.js update` 후 재시작해요.
 2. 확장: SillyTavern의 확장 관리에서 업데이트하고 페이지를 새로고침해요.
 
 ### 안 될 때
 
 | 증상 | 확인할 것 |
 | --- | --- |
-| "서버 플러그인이 없어서…" | 2~4번을 했는지, 특히 **설치한 뒤 서버를 다시 켰는지** |
+| "서버 플러그인이 없어서…" | 2~4번을 했는지, 특히 **설치한 뒤 서버를 재시작했는지** (탭만 다시 열면 안 돼요) |
 | 답장 뒤의 이미지·번역이 백그라운드에서 안 이어짐 | "백그라운드에서 다음 요청까지 이어 가기"를 켜요. 그 아래에 지난번 결과가 나와요 |
 | 폰 알림이 안 옴 | 아래 조건, 브라우저와 폰의 알림 허용. Brave는 설정에서 푸시 메시징에 Google 서비스를 쓰는 항목도 켜야 해요 |
 
@@ -58,11 +65,36 @@ Git으로 설치한 서버 플러그인은 SillyTavern을 켤 때 자동으로 �
 
 탭이 잠든 동안 폰으로 푸시 알림을 받으려면 아래 조건을 충족해야 해요.
 
-- **https 주소이거나 `localhost`**여야 해요. 같은 폰의 Termux에서 돌리면 `localhost`라서 돼요. `http://192.168...` 주소에서는 안 돼요.
+- **https 주소이거나 `localhost`**여야 해요. 같은 폰의 Termux에서 돌리면 `localhost`라서 돼요. `http://192.168...` 같은 http 주소에서는 그냥은 안 되지만, 안드로이드라면 [아래 방법](#http-주소에서-폰-알림-켜기)으로 켤 수 있어요.
 - **아이폰·아이패드**는 https에 더해, 공유 버튼 → "홈 화면에 추가"로 만든 아이콘으로 열어야 해요 (iOS 16.4 이상).
 - 서버가 인터넷에 연결돼 있어야 해요. 알림은 구글·애플·모질라의 푸시 서버를 거치지만 내용은 암호화돼요.
 
 푸시 알림을 쓸 수 없어도 답장 유지는 작동해요. 팝업을 켜 두었는데 시스템 알림을 표시하지 못하면 같은 탭으로 돌아왔을 때 팝업이 뜰 수 있어요. "백그라운드에서 다음 요청까지 이어 가기"를 켜면 백그라운드에서도 소리가 울릴 수 있어요 (폰에 따라 달라요).
+
+### http 주소에서 폰 알림 켜기
+
+안드로이드의 크롬 계열 브라우저에서, 내 SillyTavern 주소만 안전한 주소로 취급하게 하는 방법이에요. 알림을 받을 폰에서 설정해요.
+
+1. 브라우저 주소창에 아래 주소를 직접 입력해요.
+
+   | 브라우저 | 주소 |
+   | --- | --- |
+   | 크롬 | `chrome://flags/#unsafely-treat-insecure-origin-as-secure` |
+   | Brave | `brave://flags/#unsafely-treat-insecure-origin-as-secure` |
+   | 엣지 | `edge://flags/#unsafely-treat-insecure-origin-as-secure` |
+   | 웨일 | `whale://flags/#unsafely-treat-insecure-origin-as-secure` |
+   | 삼성 인터넷 | `internet://flags/#unsafely-treat-insecure-origin-as-secure` |
+
+   웨일과 삼성 인터넷은 버전에 따라 이 항목이 없을 수 있어요. 없으면 크롬을 쓰세요. 파이어폭스와 아이폰·아이패드에서는 이 방법이 안 돼요.
+2. **Insecure origins treated as secure** 칸에 내 SillyTavern 주소를 넣어요. **SillyTavern을 열었을 때의 주소창을 복사해서 붙여 넣는 게 가장 정확해요.**
+   ```
+   http://서버주소:8000
+   ```
+   `8000`은 기본 포트예요. 다른 포트를 쓴다면 내 숫자로 바꾸세요. 앞의 `http://`는 꼭 있어야 하고, 포트 뒤의 `/`나 다른 글자는 지워요.
+3. 옆의 선택 상자를 **Enabled**로 바꾸고 **Relaunch**를 눌러 브라우저를 다시 시작해요.
+4. SillyTavern을 열고 확장 메뉴 → 답장 배달부에서 **이 기기에서 알림 허용** → **폰 알림 테스트**를 눌러요. Brave는 설정에서 푸시 메시징에 Google 서비스를 쓰는 항목도 켜야 해요.
+
+> **주의:** 이 설정은 연결을 암호화해 주지 않아요. 공용 와이파이에서는 비밀번호와 대화가 보일 수 있으니, 내 SillyTavern 주소만 넣으세요. 서버 주소가 보이는 화면은 남에게 올리지 마세요. 밖에서 자주 쓴다면 Tailscale 같은 방법으로 https를 만드는 편이 안전해요.
 
 ## 유지되는 요청
 
