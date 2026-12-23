@@ -30,6 +30,13 @@ const active = new Set();
  * @property {AbortController|null} connection
  * @property {(() => void)|null} wake Ends the current waiting time
  * @property {boolean} stopped Ended with "stop everything"
+ * @property {boolean} [handed] Left to us by SillyTavern (handover.js)
+ * @property {boolean} [open] Handed over, but its stream goes on for others who read it
+ * @property {string} [boot] The server it was sent to
+ * @property {any} [item] Belongs to handover.js
+ * @property {Uint8Array[]} [parts] Everything received, if it can be handed over
+ * @property {Promise<never>} [left] Fails when it is handed over
+ * @property {{ error?: any }} [outcome]
  */
 
 export function installFetchHook() {
@@ -138,10 +145,13 @@ async function keptFetch(input, init, url) {
     const asking = /\/generate$/.test(url.pathname) ? whoAsks() : '';
     // Lets the browser do the checking and encoding (FormData, compressed bodies, Request objects)
     const request = new Request(input, init);
-    const signal = init?.signal ?? request.signal;
-    if (signal.aborted) throw abortReason(signal);
+    const caller = init?.signal ?? request.signal;
+    // Ends with the caller's, except when the reply is handed over: then only the caller has gone
+    const own = new AbortController();
+    const { signal } = own;
+    if (caller.aborted) throw abortReason(caller);
     const body = await request.arrayBuffer();
-    if (signal.aborted) throw abortReason(signal);
+    if (caller.aborted) throw abortReason(caller);
 
     const settings = getSettings();
     const { kind, type } = classify(url, body);
@@ -176,6 +186,8 @@ async function keptFetch(input, init, url) {
     const payload = new Blob([length.buffer, meta, body]);
 
     const onAbort = () => {
+        if (job.handed) return;
+        own.abort(caller.reason);
         const cancel = () => cancelOnServer([job.id], true);
         if (getSettings().stopOnClose) {
             cancel();
@@ -188,16 +200,36 @@ async function keptFetch(input, init, url) {
         job.wake?.();
     };
     const finish = () => {
-        signal.removeEventListener('abort', onAbort);
+        caller.removeEventListener('abort', onAbort);
         active.delete(job);
         awakeWhile(active.size > 0);
+        if (job.item) state.handover?.finished(job);
     };
-    signal.addEventListener('abort', onAbort, { once: true });
+    /** Stops it for good, also after it was handed over */
+    job.quit = () => {
+        job.stopped = true;
+        cancelOnServer([job.id]);
+        own.abort(stoppedError());
+        job.connection?.abort();
+        job.wake?.();
+    };
+    if (kind === 'chat') {
+        try {
+            state.handover?.prepare(job, { type, path: url.pathname, body, signal: caller });
+        } catch (error) {
+            console.error('[bg-keeper] This reply cannot be handed over', error);
+        }
+    }
+    caller.addEventListener('abort', onAbort, { once: true });
     active.add(job);
     awakeWhile(true);
 
+    const connecting = connect(job, payload, signal);
     try {
-        const first = await connect(job, payload, signal);
+        const first = await (job.left ? Promise.race([connecting, job.left]) : connecting);
+        if (job.handed) throw new DOMException('The reply was handed over', 'AbortError');
+        job.answered = true;
+        job.status = first.status;
         const headers = new Headers(first.headers);
         ['x-bgk-job', 'x-bgk-cancelled', 'x-accel-buffering', 'content-length', 'content-encoding'].forEach(name => headers.delete(name));
         const hasBody = ![204, 205, 304].includes(first.status);
@@ -206,7 +238,19 @@ async function keptFetch(input, init, url) {
         Object.defineProperty(response, 'url', { value: url.href });
         return response;
     } catch (error) {
-        finish();
+        if (job.handed) {
+            // Handed over before the first word. Nobody but us reads it now
+            connecting.then((first) => {
+                job.status = first.status;
+                relay(job, first, payload, signal, finish);
+            }, (reason) => {
+                job.outcome = { error: reason };
+                finish();
+            });
+        } else {
+            job.outcome = { error };
+            finish();
+        }
         throw error;
     }
 }
@@ -230,6 +274,7 @@ async function connect(job, payload, signal) {
                 response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=${job.received}${job.held ? '&hold=1' : ''}`, { headers: jsonHeaders(), ...options });
             } else {
                 sent = true;
+                job.boot = state.boot;
                 response = await originalFetch(`${BASE}/run`, {
                     method: 'POST',
                     headers: { ...jsonHeaders(), 'Content-Type': 'application/octet-stream' },
@@ -252,7 +297,7 @@ async function connect(job, payload, signal) {
                 // It never arrived: send it again. If it had arrived, or the server has restarted since, the AI may
                 // already have been asked, and asking twice would cost twice.
                 if (job.ended) throw new GoneError();
-                if (job.accepted || await hasRestarted()) throw new FinalError('Paw Post: the server no longer has this request (it was probably restarted).');
+                if (job.accepted || await hasRestarted(job)) throw new FinalError('Paw Post: the server no longer has this request (it was probably restarted).');
                 sent = false;
             } else if (status < 500 && !job.accepted) {
                 // Session expired, too large, ... SillyTavern shows it like any other refusal
@@ -270,27 +315,40 @@ async function connect(job, payload, signal) {
     }
 }
 
-async function hasRestarted() {
+/** Whether it is another server than the one this request was sent to. */
+async function hasRestarted(job) {
     const response = await originalFetch(`${BASE}/info`, { headers: jsonHeaders(), cache: 'no-store' });
     if (!response.ok) throw new TypeError('no answer');
     const { boot } = await response.json();
-    const restarted = boot !== state.boot;
     state.boot = boot;
-    return restarted;
+    return boot !== job.boot;
 }
 
 /** The body handed to the caller: one stream, made of as many connections as it takes. */
 function relay(job, first, payload, signal, finish) {
     let cancelled = false;
+    const isRead = () => !job.handed || job.open;
     return new ReadableStream({
         start(controller) {
+            job.controller = controller;
             // Reads ahead on purpose. SillyTavern stops reading at [DONE], but the end still has to be confirmed.
             pump(controller).then(
-                () => { if (!cancelled) controller.close(); },
-                (error) => { if (!cancelled) controller.error(error); },
+                () => {
+                    job.outcome = {};
+                    job.closed = true;
+                    if (!cancelled && isRead()) controller.close();
+                },
+                (error) => {
+                    job.outcome = { error };
+                    if (!cancelled && isRead()) controller.error(error);
+                },
             ).finally(finish);
         },
         cancel() {
+            if (job.handed) {
+                job.open = false;
+                return;
+            }
             cancelled = true;
             cancelOnServer([job.id]);
             job.connection?.abort();
@@ -311,7 +369,8 @@ function relay(job, first, payload, signal, finish) {
                     if (cancelled) return;
                     if (done) break;
                     job.received += value.byteLength;
-                    controller.enqueue(value);
+                    job.parts?.push(value);
+                    if (isRead()) controller.enqueue(value);
                 }
                 job.ended = true;
                 const result = await confirm(job);
@@ -342,6 +401,9 @@ function relay(job, first, payload, signal, finish) {
     }
 }
 
+/** Whether somebody in this page waits for an answer that wasn't handed over. */
+export const isAsking = () => [...active].some(job => !job.handed);
+
 /** Ends the connection on purpose; the next one continues at the same byte. */
 function switchConnection(job) {
     job.connection?.abort();
@@ -357,6 +419,9 @@ async function confirm(job) {
     if (!response.ok) throw new TypeError(`HTTP ${response.status}`);
     const result = await response.json();
     if (result.complete) {
+        job.result = result;
+        // handover.js does all of this for its replies
+        if (job.handed) return result;
         if (result.retries) toastr.info(`빈 답장이 와서 ${result.retries}번 다시 요청했어요.${result.empty ? ' 그래도 비어 있어요.' : ''}`, '답장 배달부');
         if (job.notify && !result.pushed) notifyDone(job.notify, result, () => [...active].some(x => x !== job && x.notify?.tag === job.notify.tag));
         if (job.kind === 'chat') forgetWhenSaved(job.id);
@@ -396,6 +461,7 @@ export function reconnect(all) {
 /** The tab is being closed: stop everything it has asked for, including what is still on its way. */
 export function closePage() {
     if (!state.ready) return;
+    state.handover?.closing();
     post(`${BASE}/cancel`, { page: state.pageId }, { keepalive: true }).catch(() => { });
 }
 

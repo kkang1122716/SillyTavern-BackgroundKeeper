@@ -73,6 +73,7 @@ export async function onActivate() {
 
     initBackGuard();
     // Not needed to start, and SillyTavern holds back the other extensions until the files above are here
+    import('./handover.js').then(x => x.init()).catch(error => console.error('[bg-keeper] Handing over is not available', error));
     import('./settings.js').then(x => x.initSettings()).catch(error => console.error('[bg-keeper] The settings could not be loaded', error));
     actions?.register?.('bg-keeper:stop-all', {
         place: 'wand', label: 'API 요청 모두 중지', icon: 'fa-hand', run: async () => {

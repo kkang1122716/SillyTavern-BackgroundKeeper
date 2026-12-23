@@ -93,6 +93,13 @@ const HTML = `
         </section>
 
         <section class="bgk-card">
+            <h4>답장 맡기기 (시험 중)</h4>
+            ${check('handover.enabled', '답장을 맡기고 다른 채팅 하기')}
+            ${hint('답장을 받는 동안 보내기 버튼 옆에 나오는 친구를 누르면, 답장을 맡기고 바로 다른 채팅으로 갈 수 있어요. 도착한 답장은 그 채팅을 열 때 제자리에 들어가요. 한 번에 3개까지 맡길 수 있고, 그룹 채팅과 이어쓰기는 아직 안 돼요.')}
+            ${button('replies', 'fa-envelope', '맡긴 답장 보기')}
+        </section>
+
+        <section class="bgk-card">
             <h4>작은 도움</h4>
             ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
             ${check('retrySaves', '저장에 실패하면 자동으로 다시 저장')}
@@ -220,6 +227,7 @@ export function initSettings() {
             const stopped = await cancelAll();
             toastr.info(stopped ? `진행 중이던 요청 ${stopped}개를 중지했어요.` : '진행 중인 요청이 없어요.', TITLE);
         },
+        replies: () => import('./handover.js').then(x => x.showList()),
         permission: askPermission,
         test: testPopup,
         push: async () => {

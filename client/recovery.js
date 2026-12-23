@@ -19,7 +19,10 @@ export async function checkRecovery() {
         const context = SillyTavern.getContext();
         const chatId = context.getCurrentChatId?.();
         // A page that is still alive collects its own replies
-        const lost = (await response.json()).filter(job => job.kind === 'chat' && job.info && job.page !== state.pageId && !job.attached && !seen.has(job.id));
+        const lost = (await response.json()).filter(job => job.kind === 'chat' && job.info && (job.page !== state.pageId || state.handover?.isUnsure(job.id)) && !job.attached && !seen.has(job.id) && !state.handover?.isOurs(job.id));
+        // A copied character has chats with the same names
+        const avatar = context.groupId ? '' : context.characters?.[context.characterId]?.avatar ?? '';
+        const isHere = (info) => info.chatId === chatId && (!!info.groupId || info.avatar === avatar || !context.characters.some(x => x.avatar === info.avatar));
         /** @type {Map<string, string>} Chats with waiting replies, and the character's name */
         const elsewhere = new Map();
         let next = Infinity;
@@ -29,10 +32,17 @@ export async function checkRecovery() {
                 showRunning(job);
             } else if (left > 0) {
                 next = Math.min(next, left);
+            } else if (state.handover?.isWaitedFor(job.id)) {
+                seen.add(job.id);
+                await state.handover.adopt(job).catch((error) => {
+                    console.warn('[bg-keeper] A handed over reply could not be fetched', error);
+                    seen.delete(job.id);
+                    next = Math.min(next, 10000);
+                });
             } else if (job.status >= 400) {
                 seen.add(job.id);
                 forget(job);
-            } else if (job.info.chatId !== chatId) {
+            } else if (!isHere(job.info)) {
                 elsewhere.set(job.info.chatId, job.info.name);
             } else if (!context.isGenerating?.()) {
                 seen.add(job.id);
@@ -109,8 +119,8 @@ async function offer(job) {
     await forget(job);
 }
 
-/** @returns {Promise<{ text: string, reasoning: string, images: string[] }>} */
-async function parse(job, raw) {
+/** @returns {Promise<{ text: string, reasoning: string, signature: string, images: string[] }>} */
+export async function parse(job, raw) {
     const { path, source } = job.info;
     const isChat = path.includes('chat-completions');
     const reply = { reasoning: '', images: [], signature: '', toolSignatures: {} };
@@ -135,13 +145,15 @@ async function parse(job, raw) {
             if (!line.startsWith('data:')) continue;
             let data;
             try { data = JSON.parse(line.slice(5)); } catch { continue; }
+            // Further versions of the reply, which would be mixed into the first
+            if (data?.choices?.[0]?.index > 0) continue;
             const piece = read
                 ? read(data, reply, { chatCompletionSource: source, overrideShowThoughts: true })
                 : data?.choices?.[0]?.delta?.content ?? data?.choices?.[0]?.text ?? data?.delta?.text ?? data?.content ?? data?.token ?? '';
             if (typeof piece === 'string') text += piece;
         }
     }
-    return { text: String(text).trim(), reasoning: String(reply.reasoning ?? ''), images: reply.images };
+    return { text: String(text).trim(), reasoning: String(reply.reasoning ?? ''), signature: String(reply.signature ?? ''), images: reply.images };
 }
 
 async function insert(info, { text, reasoning, images }) {

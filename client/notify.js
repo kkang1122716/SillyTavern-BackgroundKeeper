@@ -144,7 +144,7 @@ async function showSystemNotification({ title, body, icon, tag, mode }, rang) {
 // Popup inside SillyTavern
 // ---------------------------------------------------------------------------
 
-export function showPopup({ title, body, icon }) {
+export function showPopup({ title, body, icon, onClick = undefined }) {
     const { style, popup } = getSettings().notify;
     document.querySelector('.bgk-popup')?.remove();
     const card = document.createElement('div');
@@ -170,8 +170,11 @@ export function showPopup({ title, body, icon }) {
     text.append(heading, content);
     card.append(image, text);
     const close = () => card.remove();
-    card.addEventListener('click', close);
-    card.addEventListener('keydown', (event) => { if (['Enter', ' ', 'Escape'].includes(event.key)) close(); });
+    card.addEventListener('click', () => {
+        close();
+        onClick?.();
+    });
+    card.addEventListener('keydown', (event) => { if (['Enter', ' ', 'Escape'].includes(event.key)) close(); if (['Enter', ' '].includes(event.key)) onClick?.(); });
     document.body.append(card);
     setTimeout(close, (style === 'custom' ? popup.seconds : 6) * 1000);
 }

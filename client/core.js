@@ -30,6 +30,8 @@ export const state = {
     textRequestType: '',
     /** @type {{ ok: boolean, text: string }|null} How the page fared in the background */
     lastTrip: null,
+    /** What handover.js offers, once it is loaded @type {any} */
+    handover: null,
     /** Called when `plugin` changes. */
     onChange: () => { },
 };
@@ -44,6 +46,8 @@ const DEFAULTS = Object.freeze({
     retry: { enabled: false, max: 2, extensions: false },
     backGuard: true,
     retrySaves: true,
+    /** Replies can be left to the server while the user goes on in another chat */
+    handover: { enabled: true },
     notify: {
         enabled: true,
         /** 'sound' | 'both' | 'popup' */

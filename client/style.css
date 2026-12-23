@@ -266,3 +266,74 @@
     border-radius: 0;
     image-rendering: pixelated;
 }
+
+/* Handing replies over */
+
+#bgk_handover {
+    position: relative;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+/* SillyTavern shows everything in there, so this has to be more specific */
+#rightSendForm > #bgk_handover:not([data-mode="hand"], [data-mode="list"]) {
+    display: none;
+}
+
+#bgk_handover img {
+    width: 28px;
+    height: 28px;
+    image-rendering: pixelated;
+}
+
+#bgk_handover[data-mode="hand"] img {
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--SmartThemeQuoteColor);
+}
+
+#bgk_handover:not([data-count=""])::after {
+    content: attr(data-count);
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 15px;
+    border-radius: 8px;
+    background: #c2562d;
+    color: #fff;
+    font: 700 11px/15px sans-serif;
+    text-align: center;
+}
+
+.bgk-replies {
+    text-align: left;
+}
+
+.bgk-replies .bgk-reply {
+    margin: 10px 0;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: color-mix(in srgb, #f2a65a 14%, transparent);
+}
+
+.bgk-replies .bgk-reply b,
+.bgk-replies .bgk-reply small,
+.bgk-replies .bgk-reply span {
+    display: block;
+    overflow-wrap: anywhere;
+}
+
+.bgk-replies .bgk-reply small {
+    opacity: 0.7;
+}
+
+.bgk-replies .bgk-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.bgk-replies .menu_button {
+    width: fit-content;
+}

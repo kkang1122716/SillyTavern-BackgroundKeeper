@@ -2,7 +2,7 @@
  * Back button guard: going back asks first instead of leaving SillyTavern.
  * An extra history entry lies on top of the page. Going back only removes that entry, and the page stays.
  */
-import { getSettings } from './core.js';
+import { getSettings, state } from './core.js';
 
 const MARK = 'bgKeeperGuard';
 let armed = false;
@@ -39,7 +39,7 @@ async function onBack() {
     asking = true;
     try {
         const context = SillyTavern.getContext();
-        const busy = context.isGenerating?.() && getSettings().stopOnClose ? '<p>지금 받고 있는 답장도 중지돼요.</p>' : '';
+        const busy = (context.isGenerating?.() || state.handover?.isRunning()) && getSettings().stopOnClose ? '<p>지금 받고 있는 답장도 중지돼요.</p>' : '';
         const choice = await context.callGenericPopup(`<h3>실리태번에서 나갈까요?</h3>${busy}`, context.POPUP_TYPE.CONFIRM, '', { okButton: '머무르기', cancelButton: false, customButtons: [{ text: '나가기', result: 2 }] });
         if (choice === 2) leave();
     } finally {
