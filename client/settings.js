@@ -21,7 +21,7 @@ const HTML = `
     </div>
     <div class="inline-drawer-content">
         <div class="bgk-hello">
-            <img src="${pictureUrl('dog')}" alt="" loading="lazy">
+            <img data-bgk-mascot alt="" loading="lazy">
             <div class="bgk-status bgk-bubble" data-bgk-status="plugin"></div>
         </div>
 
@@ -67,7 +67,7 @@ const HTML = `
                 ${select('notify.style', '알림 모양', { cute: '귀여운 배달부', default: '실리태번 기본', custom: '직접 꾸미기' })}
                 <div data-bgk-unless="notify.style=default">
                     <div class="bgk-pictures">${Object.entries(PICTURES).map(([name, label]) => `<button type="button" data-bgk-picture="${name}" title="${label}"><img src="${pictureUrl(name)}" alt="${label}" loading="lazy"></button>`).join('')}</div>
-                    <div data-bgk-when="notify.style=cute">${hint('배달할 친구를 골라요. 고른 친구를 한 번 더 누르면 모두 번갈아 가며 와요.')}</div>
+                    <div data-bgk-when="notify.style=cute">${hint('배달할 친구를 골라요. 고른 친구를 한 번 더 누르면 모두 번갈아 가며 와요. 고른 친구는 설정창 맨 위에서도 맞아줘요.')}</div>
                 </div>
                 <div data-bgk-when="notify.style=custom">
                     ${select('notify.icon.source', '아이콘', { app: '실리태번', character: '캐릭터', upload: '내 이미지', ...PICTURES })}
@@ -164,7 +164,16 @@ export function initSettings() {
         }));
         if (!sources.length) list.textContent = '아직 없어요. 번역 같은 기능을 한 번 쓰고 다시 열어보세요.';
     };
+    /** Greets when nobody is chosen: another one each time the page is opened */
+    const anyone = Object.keys(PICTURES)[Math.floor(Math.random() * Object.keys(PICTURES).length)];
+    const mascot = root.querySelector('[data-bgk-mascot]');
+    const showMascot = () => {
+        const chosen = read('notify.icon.source');
+        const url = pictureUrl(Object.hasOwn(PICTURES, chosen) ? chosen : anyone);
+        if (mascot.src !== url) mascot.src = url;
+    };
     const refresh = () => {
+        showMascot();
         showSources();
         root.querySelectorAll('[data-bgk-when]').forEach(x => { x.hidden = !matches(x.dataset.bgkWhen); });
         root.querySelectorAll('[data-bgk-unless]').forEach(x => { x.hidden = matches(x.dataset.bgkUnless); });
