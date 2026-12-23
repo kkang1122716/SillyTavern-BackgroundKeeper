@@ -55,7 +55,7 @@ function leave() {
         // Still here: there was no page before this one
         leaving = false;
         armed = !!history.state?.[MARK];
-        toastr.info('돌아갈 이전 페이지가 없어요. 탭을 닫거나 홈 버튼으로 나가세요.', 'Background Keeper');
+        toastr.info('돌아갈 이전 페이지가 없어요. 탭을 닫거나 홈 버튼으로 나가세요.', '답장 배달부');
     }, 1500);
 }
 

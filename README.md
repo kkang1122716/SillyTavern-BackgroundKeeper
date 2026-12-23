@@ -1,4 +1,8 @@
-# Background Keeper (백그라운드 지킴이)
+# 답장 배달부 (Paw Post)
+
+<img src="client/icons/cat.png" width="72" alt="고양이"> <img src="client/icons/rabbit.png" width="72" alt="토끼"> <img src="client/icons/dog.png" width="72" alt="강아지"> <img src="client/icons/owl.png" width="72" alt="올빼미">
+
+자리를 비운 동안 동물 친구들이 답장을 받아뒀다가 배달해 줘요. (예전 이름: Background Keeper)
 
 휴대폰에서 홈 버튼을 눌러 브라우저가 내려가도 AI 답장이 끊기지 않게 하는 SillyTavern 1.20.1+ 확장입니다.
 
@@ -10,7 +14,7 @@
 | 폰이 메모리 부족으로 탭을 정리함 | 계속 받아두고, 그 채팅을 다시 열면 넣을지 물어봐요 |
 
 그 밖의 기능
-- **답장 알림**: 켜기·끄기, 소리 + 팝업 / 소리만 / 팝업만. 제목·내용·아이콘(도트 그림 6종 포함)·소리·팝업 색과 위치를 꾸밀 수 있어요.
+- **답장 알림**: 켜기·끄기, 소리 + 팝업 / 소리만 / 팝업만. 도트 친구들이 배달하는 귀여운 모양이 기본이고, 제목·내용·아이콘·소리·팝업 색을 직접 꾸밀 수도 있어요. 다른 확장이 요청한 답변은 **확장별로** 알림을 켜고 꺼요.
 - **뒤로가기 방지**: 실수로 뒤로 가면 나가기 전에 물어봐요. 켜기·끄기 가능.
 - **빈 답장 자동 재요청** (기본 꺼짐): 검열 등으로 빈 답장이 오면 정한 횟수(1~5번)만큼 서버가 다시 요청해요. 다시 요청할 때마다 요금이 더 나갈 수 있어요.
 - **저장 다시 시도**: 화면을 오래 잠갔다 풀었을 때처럼 연결이 잠깐 끊겨 채팅·설정 저장에 실패하면, 자동으로 다시 저장해요. 켜기·끄기 가능.
@@ -32,8 +36,8 @@ SillyTavern은 브라우저가 끊기면 AI 요청을 스스로 취소해요. �
 
    명령어가 어려우면 GitHub의 Code → Download ZIP으로 받아, 압축을 푼 폴더를 `SillyTavern/plugins/`에 넣어도 돼요. 이 경우 업데이트는 직접 해야 해요.
 3. `SillyTavern/config.yaml`(Docker는 `config/config.yaml`)에서 `enableServerPlugins: false`를 `true`로 바꿔요.
-4. SillyTavern을 껐다가 다시 켜요. 검은 창에 `[bg-keeper] Background Keeper v… loaded`가 나오면 성공이에요.
-5. 확장 메뉴 → Background Keeper에서 "작동 중이에요."를 확인하고 **이 기기에서 알림 허용**을 눌러요.
+4. SillyTavern을 껐다가 다시 켜요. 검은 창에 `[bg-keeper] Paw Post v… loaded`가 나오면 성공이에요.
+5. 확장 메뉴 → 답장 배달부에서 "작동 중이에요."를 확인하고 **이 기기에서 알림 허용**을 눌러요.
 
 서버 플러그인은 SillyTavern을 켤 때 자동으로 업데이트돼요 (`enableServerPluginsAutoUpdate`, 기본 켜짐). "버전이 달라요"라고 나오면 확장도 업데이트하고 다시 켜세요. 서버 플러그인은 SillyTavern과 같은 권한으로 실행돼요.
 

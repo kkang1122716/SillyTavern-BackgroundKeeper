@@ -1,5 +1,5 @@
 /**
- * Background Keeper - UI extension. Entry point: connects the parts and follows the life of the page.
+ * Paw Post - UI extension. Entry point: connects the parts and follows the life of the page.
  */
 import { initBackGuard } from './backguard.js';
 import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
@@ -28,13 +28,15 @@ function hintAtPlugin() {
     if (state.plugin === 'ready') return localStorage.removeItem(key);
     if (state.plugin !== 'missing' || localStorage.getItem(key)) return;
     localStorage.setItem(key, '1');
-    toastr.warning('서버 플러그인도 설치해야 요청을 유지할 수 있어요. 확장 메뉴 → Background Keeper에서 방법을 확인하세요.', 'Background Keeper', { timeOut: 15000 });
+    toastr.warning('서버 플러그인도 설치해야 요청을 유지할 수 있어요. 확장 메뉴 → 답장 배달부에서 방법을 확인하세요.', '답장 배달부', { timeOut: 15000 });
 }
 
 export async function onActivate() {
     if (activated) return;
     activated = true;
-    getSettings();
+    const { icon } = getSettings().notify;
+    // Pictures of earlier versions
+    if (['asteroid', 'heart', 'star'].includes(icon.source)) icon.source = 'owl';
     // Installed first and without waiting: the other extensions wrap fetch around it, and keep seeing the
     // original addresses and responses. Until the server plugin has answered, it passes everything through.
     installFetchHook();
@@ -74,7 +76,7 @@ export async function onActivate() {
     actions?.register?.('bg-keeper:stop-all', {
         place: 'wand', label: 'API 요청 모두 중지', icon: 'fa-hand', run: async () => {
             const stopped = await cancelAll();
-            toastr.info(stopped ? `진행 중이던 요청 ${stopped}개를 중지했어요.` : '진행 중인 요청이 없어요.', 'Background Keeper');
+            toastr.info(stopped ? `진행 중이던 요청 ${stopped}개를 중지했어요.` : '진행 중인 요청이 없어요.', '답장 배달부');
         },
     });
 

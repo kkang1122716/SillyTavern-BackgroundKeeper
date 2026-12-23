@@ -164,3 +164,105 @@
     border-radius: 7px;
     image-rendering: pixelated;
 }
+
+/* The look: soft cards in the colors of the user's theme, and pixel art. No animation, no blur. */
+
+#bgk_settings {
+    --bgk-soft: color-mix(in srgb, #f2a65a 14%, transparent);
+    --bgk-line: color-mix(in srgb, #f2a65a 45%, transparent);
+}
+
+#bgk_settings .bgk-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#bgk_settings .bgk-name img {
+    width: 24px;
+    height: 24px;
+    image-rendering: pixelated;
+}
+
+#bgk_settings .bgk-hello {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 6px 0 10px;
+}
+
+#bgk_settings .bgk-hello img {
+    flex: 0 0 56px;
+    width: 56px;
+    height: 56px;
+    image-rendering: pixelated;
+}
+
+#bgk_settings .bgk-bubble {
+    position: relative;
+    flex: 1;
+    margin: 0;
+    padding: 9px 13px;
+    border: 2px solid var(--bgk-line);
+    border-radius: 14px;
+}
+
+#bgk_settings .bgk-bubble::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: -8px;
+    width: 10px;
+    height: 10px;
+    border: solid;
+    border-color: inherit;
+    border-width: 0 0 2px 2px;
+    background: var(--SmartThemeBlurTintColor);
+    transform: translateY(-50%) rotate(45deg);
+}
+
+#bgk_settings .bgk-card {
+    margin: 0 0 10px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--bgk-soft);
+}
+
+#bgk_settings .bgk-card h4,
+#bgk_settings .bgk-card h5 {
+    margin: 0 0 6px;
+    font-weight: 700;
+}
+
+#bgk_settings .bgk-card h5 {
+    margin-top: 12px;
+    opacity: 0.85;
+}
+
+#bgk_settings .bgk-sources {
+    margin: 2px 0 4px 8px;
+    padding-left: 12px;
+    border-left: 2px solid var(--bgk-line);
+}
+
+.bgk-popup.bgk-cute {
+    gap: 10px;
+    padding: 10px 18px 10px 12px;
+    border: 3px solid #5b3a45;
+    border-radius: 18px;
+    background: #fff4e3;
+    color: #5b3a45;
+    box-shadow: 0 4px 0 #5b3a4555;
+}
+
+.bgk-popup.bgk-cute b {
+    color: #c2562d;
+}
+
+.bgk-popup.bgk-cute img {
+    flex-basis: 54px;
+    width: 54px;
+    height: 54px;
+    border-radius: 0;
+    image-rendering: pixelated;
+}

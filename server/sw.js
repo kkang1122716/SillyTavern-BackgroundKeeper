@@ -1,5 +1,5 @@
 /**
- * Service worker of Background Keeper. It only shows notifications.
+ * Service worker of Paw Post. It only shows notifications.
  * It has no fetch handler and a scope of its own (/api/plugins/bg-keeper/), so it never touches SillyTavern's
  * requests or another service worker.
  */

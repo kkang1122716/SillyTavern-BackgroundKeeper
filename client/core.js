@@ -53,8 +53,10 @@ const DEFAULTS = Object.freeze({
         images: false,
         /** Answers that other extensions asked an AI for */
         extensions: false,
-        /** 'default' | 'custom' */
-        style: 'default',
+        /** Folder of the extension -> its name, and whether its answers are announced */
+        sources: {},
+        /** 'default' | 'cute' | 'custom' */
+        style: 'cute',
         title: '{{char}}',
         body: '{{preview}}',
         icon: { source: 'app', path: '' },

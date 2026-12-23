@@ -1,5 +1,5 @@
 /**
- * Background Keeper - server plugin
+ * Paw Post (formerly Background Keeper) - server plugin
  *
  * SillyTavern stops a request to the AI when the browser connection closes. Here every request runs in a "job" that
  * belongs to the server: the job calls SillyTavern's own endpoint over a local connection, keeps the response in
@@ -190,7 +190,9 @@ class Job extends EventEmitter {
     /** Runs only if no page has confirmed the reply: the page is suspended or gone. */
     async sendPush() {
         if (this.received || this.cancelled || !jobs.has(this.id)) return;
-        const { device, title, body, errorTitle, errorBody, icon, tag, mode, errors } = this.notify;
+        const { device, title, body, errorTitle, errorBody, icon, tag, mode, errors, single } = this.notify;
+        // Extensions often ask in several parts. The last one speaks for all
+        if (single && [...jobs.values()].some(x => x !== this && x.page === this.page && x.notify?.tag === tag && (!x.done || x.finishedAt > this.finishedAt))) return;
         if (!push.has(this.user, device)) return;
         const { text, failure } = this.outcome();
         if (failure && !errors) return;
@@ -573,7 +575,7 @@ async function init(router) {
 
     cleanupTimer = setInterval(trim, 5 * 60 * 1000);
     cleanupTimer.unref?.();
-    console.log(`[bg-keeper] Background Keeper v${version} loaded`);
+    console.log(`[bg-keeper] Paw Post v${version} loaded`);
 }
 
 async function exit() {
@@ -587,7 +589,7 @@ module.exports = {
     exit,
     info: {
         id: 'bg-keeper',
-        name: 'Background Keeper',
+        name: 'Paw Post',
         description: 'Keeps API requests running while the browser is in the background, and notifies when they are done.',
     },
 };

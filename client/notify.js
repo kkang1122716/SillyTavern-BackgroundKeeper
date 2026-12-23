@@ -4,7 +4,7 @@ import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } fro
 const DEVICE_KEY = 'bg-keeper:device';
 const APP_ICON = '/img/apple-icon-192x192.png';
 /** Pixel art in client/icons */
-export const PICTURES = { cat: '고양이', rabbit: '토끼', dog: '강아지', asteroid: '소행성', star: '별똥별', heart: '하트' };
+export const PICTURES = { cat: '고양이', rabbit: '토끼', dog: '강아지', owl: '올빼미' };
 export const pictureUrl = (name) => new URL(`./icons/${name}.png`, import.meta.url).href;
 const DEFAULT_TEXT = {
     title: 'SillyTavern',
@@ -28,8 +28,22 @@ function deviceId() {
     return id;
 }
 
+const CUTE_TEXT = {
+    title: '{{char}}',
+    body: '답장이 배달됐어요!',
+    errorTitle: '답장 배달부',
+    errorBody: '배달에 실패했어요: {{preview}}',
+};
+
+let turn = Math.floor(Math.random() * 4);
+
 function getIcon() {
     const { style, icon } = getSettings().notify;
+    if (style === 'cute') {
+        // Nobody chosen: they take turns
+        const all = Object.keys(PICTURES);
+        return pictureUrl(Object.hasOwn(PICTURES, icon.source) ? icon.source : all[turn++ % all.length]);
+    }
     if (style !== 'custom' || icon.source === 'app') return APP_ICON;
     if (icon.source === 'upload') return icon.path || APP_ICON;
     if (Object.hasOwn(PICTURES, icon.source)) return pictureUrl(icon.source);
@@ -39,24 +53,27 @@ function getIcon() {
 }
 
 /** Everything the notification needs, fixed when the request starts. {{preview}} and {{time}} are filled in at the end. */
-export function describeNotification(kind) {
+export function describeNotification(kind, from = '') {
     const { notify } = getSettings();
     const { name1, name2 } = SillyTavern.getContext();
     const custom = notify.style === 'custom';
+    const cute = notify.style === 'cute';
+    const texts = cute ? CUTE_TEXT : DEFAULT_TEXT;
     const names = (text) => text.replaceAll('{{char}}', () => name2 || '캐릭터').replaceAll('{{user}}', () => name1 || '');
     const isImage = kind === 'image';
     // Often JSON meant for the extension, so nothing of it is shown
     const isExtension = kind === 'other' || kind === 'quiet';
     return {
         device: localStorage.getItem(DEVICE_KEY) ?? '',
-        title: names(custom ? notify.title || DEFAULT_TEXT.title : DEFAULT_TEXT.title),
-        body: isImage ? '이미지가 완성됐어요.' : isExtension ? '확장이 기다리던 답변이 도착했어요.' : names(custom ? notify.body : DEFAULT_TEXT.body),
-        errorTitle: DEFAULT_TEXT.errorTitle,
-        errorBody: DEFAULT_TEXT.errorBody,
+        title: isExtension && from ? from : names(custom ? notify.title || texts.title : texts.title),
+        body: isImage ? (cute ? '그림이 배달됐어요!' : '이미지가 완성됐어요.') : isExtension ? (cute ? '기다리던 답변이 배달됐어요!' : '기다리던 답변이 도착했어요.') : names(custom ? notify.body : texts.body),
+        errorTitle: texts.errorTitle,
+        errorBody: texts.errorBody,
         icon: getIcon(),
         tag: isImage ? 'bg-keeper-image' : isExtension ? 'bg-keeper-extension' : 'bg-keeper-reply',
         mode: notify.mode,
         errors: notify.errors,
+        single: isExtension,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
 }
@@ -73,14 +90,18 @@ function render(template, { preview = '', failure = '' } = {}) {
     };
 }
 
-let doneTimer = null;
+/** @type {Map<string, any>} */
+const doneTimers = new Map();
 
 /** A request of this page has finished while the page was running. */
-export function notifyDone(template, result) {
+export function notifyDone(template, result, isMoreComing = () => false) {
     if (result.failure && !template.errors) return;
     // Group chats and tool calls finish several in a row; the last one speaks for all
-    clearTimeout(doneTimer);
-    doneTimer = setTimeout(() => announce(render(template, result)), 700);
+    clearTimeout(doneTimers.get(template.tag));
+    doneTimers.set(template.tag, setTimeout(() => {
+        if (template.single && isMoreComing()) return;
+        announce(render(template, result));
+    }, template.single ? 2500 : 700));
 }
 
 /** @param {{ title: string, body: string, icon: string, tag: string, mode: string }} message */
@@ -127,7 +148,7 @@ export function showPopup({ title, body, icon }) {
     const { style, popup } = getSettings().notify;
     document.querySelector('.bgk-popup')?.remove();
     const card = document.createElement('div');
-    card.className = 'bgk-popup';
+    card.className = style === 'cute' ? 'bgk-popup bgk-cute' : 'bgk-popup';
     card.setAttribute('role', 'status');
     card.tabIndex = 0;
     card.dataset.position = style === 'custom' ? popup.position : 'top';

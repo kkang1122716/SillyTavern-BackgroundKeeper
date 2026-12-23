@@ -4,7 +4,7 @@ import { getSettings, post, saveSettings, state } from './core.js';
 import { cancelAll } from './keeper.js';
 import { askPermission, awakeWhile, permissionState, PICTURES, pictureUrl, playSound, testPopup, testPush } from './notify.js';
 
-const TITLE = 'Background Keeper';
+const TITLE = '답장 배달부';
 
 const check = (path, label) => `<label class="checkbox_label"><input type="checkbox" data-bgk="${path}"><span>${label}</span></label>`;
 const select = (path, label, options) => `<label class="bgk-row"><span>${label}</span><select class="text_pole" data-bgk="${path}">${Object.entries(options).map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></label>`;
@@ -16,72 +16,93 @@ const button = (action, icon, label) => `<div class="menu_button menu_button_ico
 const HTML = `
 <div class="inline-drawer">
     <div class="inline-drawer-toggle inline-drawer-header">
-        <b>Background Keeper (백그라운드 지킴이)</b>
+        <b class="bgk-name"><img src="${pictureUrl('cat')}" alt="" loading="lazy">답장 배달부 (Paw Post)</b>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
-        <div class="bgk-status" data-bgk-status="plugin"></div>
-        ${check('enabled', '백그라운드에서도 요청 유지')}
-        ${check('stopOnClose', '탭을 닫거나 새로고침하면 요청 중지')}
-        ${check('external', '확장이 AI 서버로 직접 보내는 요청도 유지')}
-        ${number('orphanMinutes', '화면이 안 돌아오면 자동 중지 (분)', 1, 180)}
-        ${hint('폰이 탭을 강제로 정리하면 실리태번은 탭이 닫혔는지 알 수 없어요. 그럴 때 이 시간이 지나면 중지해요.')}
-        ${button('stop', 'fa-hand', '진행 중인 요청 모두 중지')}
-        <hr>
-        ${check('notify.enabled', '답장이 오면 알림')}
-        <div data-bgk-when="notify.enabled">
-            <div class="bgk-status" data-bgk-status="permission"></div>
-            ${button('permission', 'fa-bell', '이 기기에서 알림 허용')}
-            ${select('notify.mode', '알림 방식', { both: '소리 + 팝업', sound: '소리만', popup: '팝업만' })}
-            ${check('notify.whenVisible', '실리태번을 보고 있을 때도 알림')}
-            ${check('notify.errors', '오류가 났을 때도 알림')}
-            ${check('notify.images', '이미지·영상이 완성됐을 때도 알림')}
-            ${check('notify.extensions', '다른 확장이 요청한 답변이 왔을 때도 알림')}
-            ${hint('번역·요약처럼 확장이 알아서 보낸 요청에도 울려요.')}
-            <div data-bgk-unless="notify.mode=popup">
-                ${select('notify.sound.source', '소리', { chime: '딩동', bell: '종', soft: '부드럽게', pop: '톡', sillytavern: '실리태번 기본음', upload: '내 파일' })}
-                <div data-bgk-when="notify.sound.source=upload">
-                    ${button('sound', 'fa-file-audio', '소리 파일 고르기')}
-                </div>
-                <label class="bgk-row"><span>음량</span><input type="range" min="0" max="1" step="0.05" data-bgk="notify.sound.volume"></label>
-                ${hint('실리태번 화면이 잠든 동안 오는 알림은 폰의 기본 알림음으로 울려요.')}
-            </div>
-            ${select('notify.style', '알림 모양', { default: '실리태번 기본', custom: '직접 꾸미기' })}
-            <div data-bgk-when="notify.style=custom">
-                <label class="bgk-row"><span>제목</span><input class="text_pole" type="text" maxlength="100" data-bgk="notify.title"></label>
-                <label class="bgk-row"><span>내용</span><input class="text_pole" type="text" maxlength="300" data-bgk="notify.body"></label>
-                ${hint('쓸 수 있는 말: <code>{{char}}</code> 캐릭터, <code>{{user}}</code> 나, <code>{{preview}}</code> 답장 앞부분, <code>{{time}}</code> 시각. 답장 앞부분은 잠금 화면에도 보일 수 있어요.')}
-                ${select('notify.icon.source', '아이콘', { app: '실리태번', character: '캐릭터', upload: '내 이미지', ...PICTURES })}
-                <div class="bgk-pictures">${Object.entries(PICTURES).map(([name, label]) => `<button type="button" data-bgk-picture="${name}" title="${label}"><img src="${pictureUrl(name)}" alt="${label}" loading="lazy"></button>`).join('')}</div>
-                <div data-bgk-when="notify.icon.source=upload">
-                    ${button('icon', 'fa-image', '이미지 고르기')}
-                </div>
-                ${color('notify.popup.background', '배경색')}
-                ${color('notify.popup.text', '글자색')}
-                ${color('notify.popup.accent', '강조색')}
-                ${number('notify.popup.radius', '모서리 둥글기', 0, 40)}
-                ${number('notify.popup.seconds', '보이는 시간 (초)', 1, 60)}
-                ${select('notify.popup.position', '위치', { top: '위', center: '가운데', bottom: '아래' })}
-                ${hint('색·모서리·위치는 실리태번 안에 뜨는 팝업에 적용돼요. 폰 알림창에는 제목·내용·아이콘만 바꿀 수 있어요.')}
-            </div>
-            <div class="bgk-buttons">
-                ${button('test', 'fa-eye', '미리보기')}
-                ${button('push', 'fa-mobile-screen', '폰 알림 테스트')}
-            </div>
+        <div class="bgk-hello">
+            <img src="${pictureUrl('dog')}" alt="" loading="lazy">
+            <div class="bgk-status bgk-bubble" data-bgk-status="plugin"></div>
         </div>
-        <hr>
-        ${check('retry.enabled', '빈 답장이 오면 자동으로 다시 요청')}
-        <div data-bgk-when="retry.enabled">
-            ${number('retry.max', '최대 몇 번 더 (1~5)', 1, 5)}
-            ${check('retry.extensions', '다른 확장의 요청에도 적용')}
-            ${hint('다시 요청할 때마다 요금이 더 나갈 수 있어요. 오류가 난 요청은 다시 보내지 않아요. 켜면 생각(추론) 과정은 본문이 시작될 때 한꺼번에 나와요.')}
-        </div>
-        <hr>
-        ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
-        ${check('retrySaves', '저장에 실패하면 자동으로 다시 저장')}
-        ${check('keepAwake', '백그라운드에서 다음 요청까지 이어 가기 (무음 재생)')}
-        ${hint('답장이 온 뒤 다른 확장이 보내는 이미지·번역 같은 요청은 화면이 깨어 있어야 나가요. 켜면 답장을 기다리는 동안과 그 뒤 20초 동안 무음을 틀어서 폰이 화면을 재우지 않게 해요. 듣던 음악이 멈출 수 있고 배터리를 조금 더 써요.')}
-        <div class="bgk-status" data-bgk-status="trip"></div>
+
+        <section class="bgk-card">
+            <h4>요청 지키기</h4>
+            ${check('enabled', '백그라운드에서도 요청 유지')}
+            ${check('stopOnClose', '탭을 닫거나 새로고침하면 요청 중지')}
+            ${check('external', '확장이 AI 서버로 직접 보내는 요청도 유지')}
+            ${check('keepAwake', '백그라운드에서 다음 요청까지 이어 가기 (무음 재생)')}
+            ${hint('답장이 온 뒤 다른 확장이 보내는 이미지·번역 같은 요청은 화면이 깨어 있어야 나가요. 켜면 답장을 기다리는 동안과 그 뒤 20초 동안 무음을 틀어서 폰이 화면을 재우지 않게 해요. 듣던 음악이 멈출 수 있고 배터리를 조금 더 써요.')}
+            <div class="bgk-status" data-bgk-status="trip"></div>
+            ${number('orphanMinutes', '화면이 안 돌아오면 자동 중지 (분)', 1, 180)}
+            ${hint('폰이 탭을 강제로 정리하면 실리태번은 탭이 닫혔는지 알 수 없어요. 그럴 때 이 시간이 지나면 중지해요.')}
+            ${button('stop', 'fa-hand', '진행 중인 요청 모두 중지')}
+        </section>
+
+        <section class="bgk-card">
+            <h4>배달 알림</h4>
+            ${check('notify.enabled', '답장이 오면 알림')}
+            <div data-bgk-when="notify.enabled">
+                <div class="bgk-status" data-bgk-status="permission"></div>
+                ${button('permission', 'fa-bell', '이 기기에서 알림 허용')}
+                ${select('notify.mode', '알림 방식', { both: '소리 + 팝업', sound: '소리만', popup: '팝업만' })}
+                <h5>무엇을 알릴까요?</h5>
+                ${check('notify.errors', '오류가 났을 때')}
+                ${check('notify.images', '이미지·영상이 완성됐을 때')}
+                ${check('notify.extensions', '다른 확장이 요청한 답변이 왔을 때')}
+                <div class="bgk-sources" data-bgk-when="notify.extensions">
+                    <div data-bgk-sources></div>
+                    ${hint('한 번이라도 AI에 요청한 확장이 여기 나와요. 알림을 듣고 싶은 것만 켜두세요.')}
+                </div>
+                ${check('notify.whenVisible', '실리태번을 보고 있을 때도 알림')}
+                <div data-bgk-unless="notify.mode=popup">
+                    <h5>소리</h5>
+                    ${select('notify.sound.source', '알림음', { chime: '딩동', bell: '종', soft: '부드럽게', pop: '톡', sillytavern: '실리태번 기본음', upload: '내 파일' })}
+                    <div data-bgk-when="notify.sound.source=upload">
+                        ${button('sound', 'fa-file-audio', '소리 파일 고르기')}
+                    </div>
+                    <label class="bgk-row"><span>음량</span><input type="range" min="0" max="1" step="0.05" data-bgk="notify.sound.volume"></label>
+                    ${hint('실리태번 화면이 잠든 동안 오는 알림은 폰의 기본 알림음으로 울려요.')}
+                </div>
+                <h5>모양</h5>
+                ${select('notify.style', '알림 모양', { cute: '귀여운 배달부', default: '실리태번 기본', custom: '직접 꾸미기' })}
+                <div data-bgk-unless="notify.style=default">
+                    <div class="bgk-pictures">${Object.entries(PICTURES).map(([name, label]) => `<button type="button" data-bgk-picture="${name}" title="${label}"><img src="${pictureUrl(name)}" alt="${label}" loading="lazy"></button>`).join('')}</div>
+                    <div data-bgk-when="notify.style=cute">${hint('배달할 친구를 골라요. 고른 친구를 한 번 더 누르면 모두 번갈아 가며 와요.')}</div>
+                </div>
+                <div data-bgk-when="notify.style=custom">
+                    ${select('notify.icon.source', '아이콘', { app: '실리태번', character: '캐릭터', upload: '내 이미지', ...PICTURES })}
+                    <div data-bgk-when="notify.icon.source=upload">
+                        ${button('icon', 'fa-image', '이미지 고르기')}
+                    </div>
+                    <label class="bgk-row"><span>제목</span><input class="text_pole" type="text" maxlength="100" data-bgk="notify.title"></label>
+                    <label class="bgk-row"><span>내용</span><input class="text_pole" type="text" maxlength="300" data-bgk="notify.body"></label>
+                    ${hint('쓸 수 있는 말: <code>{{char}}</code> 캐릭터, <code>{{user}}</code> 나, <code>{{preview}}</code> 답장 앞부분, <code>{{time}}</code> 시각. 답장 앞부분은 잠금 화면에도 보일 수 있어요.')}
+                    ${color('notify.popup.background', '배경색')}
+                    ${color('notify.popup.text', '글자색')}
+                    ${color('notify.popup.accent', '강조색')}
+                    ${number('notify.popup.radius', '모서리 둥글기', 0, 40)}
+                    ${number('notify.popup.seconds', '보이는 시간 (초)', 1, 60)}
+                    ${select('notify.popup.position', '위치', { top: '위', center: '가운데', bottom: '아래' })}
+                    ${hint('색·모서리·위치는 실리태번 안에 뜨는 팝업에 적용돼요. 폰 알림창에는 제목·내용·아이콘만 바꿀 수 있어요.')}
+                </div>
+                <div class="bgk-buttons">
+                    ${button('test', 'fa-eye', '미리보기')}
+                    ${button('push', 'fa-mobile-screen', '폰 알림 테스트')}
+                </div>
+            </div>
+        </section>
+
+        <section class="bgk-card">
+            <h4>작은 도움</h4>
+            ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
+            ${check('retrySaves', '저장에 실패하면 자동으로 다시 저장')}
+            ${check('retry.enabled', '빈 답장이 오면 자동으로 다시 요청')}
+            <div data-bgk-when="retry.enabled">
+                ${number('retry.max', '최대 몇 번 더 (1~5)', 1, 5)}
+                ${check('retry.extensions', '다른 확장의 요청에도 적용')}
+                ${hint('다시 요청할 때마다 요금이 더 나갈 수 있어요. 오류가 난 요청은 다시 보내지 않아요. 켜면 생각(추론) 과정은 본문이 시작될 때 한꺼번에 나와요.')}
+            </div>
+        </section>
     </div>
 </div>`;
 
@@ -125,7 +146,26 @@ export function initSettings() {
         element.textContent = text;
         element.dataset.kind = kind;
     };
+    /** Extensions name themselves, so their names are only ever put in as text */
+    const showSources = () => {
+        const list = root.querySelector('[data-bgk-sources]');
+        const sources = Object.values(getSettings().notify.sources);
+        list.replaceChildren(...sources.map((source) => {
+            const label = document.createElement('label');
+            label.className = 'checkbox_label';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.checked = source.on;
+            input.addEventListener('input', () => { source.on = input.checked; saveSettings(); });
+            const name = document.createElement('span');
+            name.textContent = source.name;
+            label.append(input, name);
+            return label;
+        }));
+        if (!sources.length) list.textContent = '아직 없어요. 번역 같은 기능을 한 번 쓰고 다시 열어보세요.';
+    };
     const refresh = () => {
+        showSources();
         root.querySelectorAll('[data-bgk-when]').forEach(x => { x.hidden = !matches(x.dataset.bgkWhen); });
         root.querySelectorAll('[data-bgk-unless]').forEach(x => { x.hidden = matches(x.dataset.bgkUnless); });
         setStatus('plugin', PLUGIN_TEXT[state.plugin]);
@@ -160,7 +200,8 @@ export function initSettings() {
     for (const picture of root.querySelectorAll('[data-bgk-picture]')) {
         picture.addEventListener('click', () => {
             const select = root.querySelector('[data-bgk="notify.icon.source"]');
-            select.value = picture.dataset.bgkPicture;
+            const again = select.value === picture.dataset.bgkPicture && read('notify.style') === 'cute';
+            select.value = again ? 'app' : picture.dataset.bgkPicture;
             select.dispatchEvent(new Event('input'));
         });
     }
@@ -191,6 +232,8 @@ export function initSettings() {
             refresh();
         });
     }
+    // New extensions may have been added since
+    root.querySelector('.inline-drawer-toggle').addEventListener('click', refresh);
     state.onChange = refresh;
     refresh();
 }

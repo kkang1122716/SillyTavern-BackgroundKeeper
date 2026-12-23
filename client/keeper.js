@@ -5,6 +5,7 @@
 import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } from './core.js';
 import { awakeWhile, describeNotification, notifyDone } from './notify.js';
 import { getSave, save } from './saves.js';
+import { getSource, whoAsks } from './sources.js';
 
 /** Tries without any progress before giving up. With the delays below this is about ten minutes. */
 const MAX_TRIES = 125;
@@ -134,6 +135,7 @@ function cancelOnServer(ids, keepalive = false) {
 }
 
 async function keptFetch(input, init, url) {
+    const asking = /\/generate$/.test(url.pathname) ? whoAsks() : '';
     // Lets the browser do the checking and encoding (FormData, compressed bodies, Request objects)
     const request = new Request(input, init);
     const signal = init?.signal ?? request.signal;
@@ -147,13 +149,15 @@ async function keptFetch(input, init, url) {
         chat: true,
         image: settings.notify.images,
         // Not for vectors, translation services and the like
-        other: settings.notify.extensions && /\/generate$/.test(url.pathname),
-        quiet: settings.notify.extensions,
+        other: !!asking && settings.notify.extensions,
+        quiet: !!asking && settings.notify.extensions,
     };
-    const announce = settings.notify.enabled && wanted[kind];
+    // Remembered even if nothing is announced yet, so that there is something to choose from
+    const source = asking && (kind === 'other' || kind === 'quiet') ? getSource(asking) : null;
+    const announce = settings.notify.enabled && wanted[kind] && (source?.on ?? true);
     /** @type {Kept} */
     const job = {
-        id: newId(), kind, notify: announce ? describeNotification(kind) : null,
+        id: newId(), kind, notify: announce ? describeNotification(kind, source?.name) : null,
         received: 0, accepted: false, held: false, ended: false, connection: null, wake: null, stopped: false,
     };
     const meta = new TextEncoder().encode(JSON.stringify({
@@ -248,19 +252,19 @@ async function connect(job, payload, signal) {
                 // It never arrived: send it again. If it had arrived, or the server has restarted since, the AI may
                 // already have been asked, and asking twice would cost twice.
                 if (job.ended) throw new GoneError();
-                if (job.accepted || await hasRestarted()) throw new FinalError('Background Keeper: the server no longer has this request (it was probably restarted).');
+                if (job.accepted || await hasRestarted()) throw new FinalError('Paw Post: the server no longer has this request (it was probably restarted).');
                 sent = false;
             } else if (status < 500 && !job.accepted) {
                 // Session expired, too large, ... SillyTavern shows it like any other refusal
                 return response;
             } else if ([401, 403].includes(status) && ++refusals >= MAX_REFUSALS) {
-                throw new FinalError(`Background Keeper: the server refused to continue (HTTP ${status}). Reload the page.`);
+                throw new FinalError(`Paw Post: the server refused to continue (HTTP ${status}). Reload the page.`);
             }
         } catch (error) {
             if (signal.aborted) throw abortReason(signal);
             if (error instanceof FinalError || (error?.name === 'AbortError' && !job.connection.signal.aborted)) throw error;
         }
-        if (++tries > MAX_TRIES) throw new TypeError('Background Keeper: the server could not be reached.');
+        if (++tries > MAX_TRIES) throw new TypeError('Paw Post: the server could not be reached.');
         // A connection that was cut on purpose (coming back from the background) is replaced at once
         if (!job.connection.signal.aborted) await wait(job, Math.min(maxDelay(), 250 * 2 ** Math.min(tries, 6)));
     }
@@ -323,7 +327,7 @@ function relay(job, first, payload, signal, finish) {
                 console.debug('[bg-keeper] Connection lost, attaching again at byte', job.received);
             }
             idle = job.received > before ? 0 : idle + 1;
-            if (idle > MAX_TRIES) throw new TypeError('Background Keeper: the server could not be reached.');
+            if (idle > MAX_TRIES) throw new TypeError('Paw Post: the server could not be reached.');
             if (idle > 1) await wait(job, Math.min(maxDelay(), 250 * idle));
             if (cancelled) return;
             // connect() gives up here if the request was stopped meanwhile
@@ -353,8 +357,8 @@ async function confirm(job) {
     if (!response.ok) throw new TypeError(`HTTP ${response.status}`);
     const result = await response.json();
     if (result.complete) {
-        if (result.retries) toastr.info(`빈 답장이 와서 ${result.retries}번 다시 요청했어요.${result.empty ? ' 그래도 비어 있어요.' : ''}`, 'Background Keeper');
-        if (job.notify && !result.pushed) notifyDone(job.notify, result);
+        if (result.retries) toastr.info(`빈 답장이 와서 ${result.retries}번 다시 요청했어요.${result.empty ? ' 그래도 비어 있어요.' : ''}`, '답장 배달부');
+        if (job.notify && !result.pushed) notifyDone(job.notify, result, () => [...active].some(x => x !== job && x.notify?.tag === job.notify.tag));
         if (job.kind === 'chat') forgetWhenSaved(job.id);
     }
     return result;

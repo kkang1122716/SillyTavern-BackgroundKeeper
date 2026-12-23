@@ -8,7 +8,7 @@ const COLLECTING = 6000;
 const SAVING = 60000;
 /** Jobs already offered in this page, and chats already pointed out. */
 const seen = new Set();
-const TITLE = 'Background Keeper';
+const TITLE = '답장 배달부';
 
 export async function checkRecovery() {
     if (!state.ready || busy) return;
