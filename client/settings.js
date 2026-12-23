@@ -200,7 +200,7 @@ export function initSettings() {
     for (const picture of root.querySelectorAll('[data-bgk-picture]')) {
         picture.addEventListener('click', () => {
             const select = root.querySelector('[data-bgk="notify.icon.source"]');
-            const again = select.value === picture.dataset.bgkPicture && read('notify.style') === 'cute';
+            const again = read('notify.icon.source') === picture.dataset.bgkPicture && read('notify.style') === 'cute';
             select.value = again ? 'app' : picture.dataset.bgkPicture;
             select.dispatchEvent(new Event('input'));
         });

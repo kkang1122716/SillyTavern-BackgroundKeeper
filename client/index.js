@@ -5,9 +5,9 @@ import { initBackGuard } from './backguard.js';
 import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
 import { installFetchHook, cancelAll, closePage, reopenPage, holdReplies, reconnect } from './keeper.js';
 import { flushPending, initNotifications, removePush } from './notify.js';
-import { checkRecovery } from './recovery.js';
 import { resendSaves } from './saves.js';
-import { initSettings } from './settings.js';
+// Used by keeper.js. Named here too, so that the browser finds all files at once instead of one after the other
+import './sources.js';
 
 let activated = false;
 let hiddenAt = 0;
@@ -19,7 +19,7 @@ let recoverTimer = null;
 /** Several reasons to look in a row are one look. */
 function recoverSoon(delay) {
     clearTimeout(recoverTimer);
-    recoverTimer = setTimeout(checkRecovery, delay);
+    recoverTimer = setTimeout(() => import('./recovery.js').then(x => x.checkRecovery()), delay);
 }
 
 /** Installing only the extension is an easy mistake, and nothing would tell. Said once per device. */
@@ -72,7 +72,8 @@ export async function onActivate() {
     eventSource.on(eventTypes.GENERATE_AFTER_DATA, (_data, dryRun) => { if (!dryRun) state.textRequestType = state.generationType; });
 
     initBackGuard();
-    initSettings();
+    // Not needed to start, and SillyTavern holds back the other extensions until the files above are here
+    import('./settings.js').then(x => x.initSettings()).catch(error => console.error('[bg-keeper] The settings could not be loaded', error));
     actions?.register?.('bg-keeper:stop-all', {
         place: 'wand', label: 'API 요청 모두 중지', icon: 'fa-hand', run: async () => {
             const stopped = await cancelAll();
