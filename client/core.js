@@ -1,4 +1,5 @@
 /** Shared state, settings and small helpers. */
+import { originalFetch } from './index.js';
 
 export const BASE = '/api/plugins/bg-keeper';
 export const SETTINGS_KEY = 'background_keeper';
@@ -10,8 +11,7 @@ const PROTOCOL = 1;
  */
 export const NEEDED_SERVER = '1.2.0';
 
-/** The browser's own fetch, or whatever was there before this extension. */
-export const originalFetch = window.fetch.bind(window);
+export { originalFetch };
 
 /** crypto.randomUUID is missing on plain http addresses, which is how many phones reach SillyTavern. */
 export function newId() {

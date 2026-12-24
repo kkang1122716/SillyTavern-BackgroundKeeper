@@ -40,28 +40,24 @@ export const isStopping = (id) => stopping.has(id);
  * @property {number} [arrivedAt] From when on a saved chat can contain the reply
  */
 
-export function installFetchHook() {
-    if (window.fetch.bgKeeper) return;
-    const hooked = function fetch(input, init) {
-        let url = null;
-        try {
-            const path = getSave(input, init);
-            if (path) {
-                const result = save(path, init);
-                watchSave(input, result);
-                return result;
-            }
-            url = getTarget(input, init);
-        } catch {
-            // Not ours to judge; the browser reports what is wrong with it
+/** Takes the place of fetch. Requests that are none of our business are passed on. */
+export function keepAlive(input, init) {
+    let url = null;
+    try {
+        const path = getSave(input, init);
+        if (path) {
+            const result = save(path, init);
+            watchSave(input, result);
+            return result;
         }
-        if (url) return keptFetch(input, init, url);
-        const result = originalFetch(input, init);
-        watchSave(input, result);
-        return result;
-    };
-    hooked.bgKeeper = true;
-    window.fetch = hooked;
+        url = getTarget(input, init);
+    } catch {
+        // Not ours to judge; the browser reports what is wrong with it
+    }
+    if (url) return keptFetch(input, init, url);
+    const result = originalFetch(input, init);
+    watchSave(input, result);
+    return result;
 }
 
 /** @returns {URL|null} The address, if this request should be kept alive */

@@ -387,7 +387,12 @@ const toBase64Url = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffe
 
 export function initNotifications() {
     document.addEventListener('click', unlock, true);
-    if (getSettings().notify.enabled) setupPush().catch(error => console.warn('[bg-keeper] Push is not available', error)).finally(() => state.onChange());
+    if (!getSettings().notify.enabled) return;
+    // Three requests that nobody is waiting for. The chat is being loaded right now
+    setTimeout(() => {
+        if (!getSettings().notify.enabled) return;
+        setupPush().catch(error => console.warn('[bg-keeper] Push is not available', error)).finally(() => state.onChange());
+    }, 3000);
 }
 
 export async function removePush() {
