@@ -227,11 +227,10 @@ async function keptFetch(input, init, url) {
     const connecting = connect(job, payload, signal);
     try {
         const first = await (job.left ? Promise.race([connecting, job.left]) : connecting);
-        if (job.handed) throw new DOMException('The reply was handed over', 'AbortError');
+        if (job.handed) await job.left;
         job.answered = true;
         job.status = first.status;
-        const headers = new Headers(first.headers);
-        ['x-bgk-job', 'x-bgk-cancelled', 'x-accel-buffering', 'content-length', 'content-encoding'].forEach(name => headers.delete(name));
+        const headers = job.headers = plainHeaders(first);
         const hasBody = ![204, 205, 304].includes(first.status);
         const response = new Response(hasBody ? relay(job, first, payload, signal, finish) : null, { status: first.status, statusText: first.statusText, headers });
         if (!hasBody) finish();
@@ -242,6 +241,7 @@ async function keptFetch(input, init, url) {
             // Handed over before the first word. Nobody but us reads it now
             connecting.then((first) => {
                 job.status = first.status;
+                job.headers = plainHeaders(first);
                 relay(job, first, payload, signal, finish);
             }, (reason) => {
                 job.outcome = { error: reason };
@@ -399,6 +399,13 @@ function relay(job, first, payload, signal, finish) {
             }
         }
     }
+}
+
+/** Those of the answer itself */
+function plainHeaders(response) {
+    const headers = new Headers(response.headers);
+    ['x-bgk-job', 'x-bgk-cancelled', 'x-accel-buffering', 'content-length', 'content-encoding'].forEach(name => headers.delete(name));
+    return headers;
 }
 
 /** Whether somebody in this page waits for an answer that wasn't handed over. */

@@ -232,6 +232,36 @@ function guard(item) {
 
 const interrupted = () => new DOMException('The reply was handed over', 'AbortError');
 
+/**
+ * What the caller gets instead of an answer. Extensions that count tokens see a request that was given up, although it
+ * goes on and costs as much as ever. `handedOver` gives them the whole answer once it is there.
+ */
+function promiseAnswer(job) {
+    const reason = interrupted();
+    const handedOver = new Promise((resolve, reject) => { job.settle = { resolve, reject }; });
+    handedOver.catch(() => { });
+    return Object.assign(reason, { handedOver });
+}
+
+/** Given up by this page, but the server may have the whole answer (see `unsure`) @type {Map<string, any>} */
+const doubtful = new Map();
+
+/** Everything that came, and the error at the end if it broke off. */
+function keepPromise({ settle, parts, status, headers, stopped, outcome }) {
+    if (!settle) return;
+    const error = stopped ? new DOMException('The request was stopped', 'AbortError') : outcome?.error;
+    if (!status || (error && !parts.length)) return settle.reject(error ?? new TypeError('No answer'));
+    let next = 0;
+    const body = new ReadableStream({
+        pull(controller) {
+            if (next < parts.length) controller.enqueue(parts[next++]);
+            else if (error) controller.error(error);
+            else controller.close();
+        },
+    });
+    settle.resolve(new Response([204, 205, 304].includes(status) ? null : body, { status, headers }));
+}
+
 function settle(item) {
     if (current !== item) return;
     current = null;
@@ -289,8 +319,9 @@ async function handOver() {
     } else {
         release(item);
     }
-    item.leave(interrupted());
-    try { if (!job.open) job.controller?.error(interrupted()); } catch { /* It had ended */ }
+    const reason = drawing ? interrupted() : promiseAnswer(job);
+    item.leave(reason);
+    try { if (!job.open) job.controller?.error(reason); } catch { /* It had ended */ }
     if (job.outcome) complete(job);
 
     for (let i = 0; i < 600 && context().isGenerating(); i++) await delay(50);
@@ -352,6 +383,14 @@ async function complete(job) {
     if (job.completed) return;
     job.completed = true;
     jobs.delete(job.id);
+    if (job.settle && !job.stopped && job.outcome?.error && !job.result && !(job.status >= 400)) {
+        const { id, settle, parts, status, headers, outcome } = job;
+        doubtful.set(id, { settle, parts, status, headers, outcome });
+        // Nobody waits forever
+        setTimeout(endDoubt, 10 * 60 * 1000, id);
+    } else {
+        keepPromise(job);
+    }
     if (job.stopped) return remove(job.id);
     const raw = await new Blob(job.parts).text();
     job.parts = null;
@@ -360,6 +399,13 @@ async function complete(job) {
     // This page was asleep, and another tab has done everything since
     if (!reply && failure) return update();
     await digest(reply ?? job.item.reply, raw, job.status, failure, job);
+}
+
+/** Settled with `whole`, or with what there is. */
+function endDoubt(id, whole = {}) {
+    const answer = doubtful.get(id);
+    doubtful.delete(id);
+    if (answer) keepPromise({ ...answer, ...whole });
 }
 
 /** Whether nothing more can come. Marked as failed without a text, it may only have been thought lost (tidy). */
@@ -373,7 +419,14 @@ async function adopt(job) {
     const reply = load(job.id);
     const response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=0`, { headers: jsonHeaders(), cache: 'no-store' });
     if (!reply || !response.headers.has('x-bgk-job')) throw new Error(`HTTP ${response.status}`);
-    await digest(reply, await response.text(), job.status, job.error ?? '');
+    const raw = await response.text();
+    endDoubt(job.id, {
+        parts: raw ? [new TextEncoder().encode(raw)] : [],
+        status: job.status,
+        headers: { 'content-type': response.headers.get('content-type') ?? '' },
+        outcome: job.error ? { error: new Error(job.error) } : {},
+    });
+    await digest(reply, raw, job.status, job.error ?? '');
 }
 
 /** From raw answer to a reply that can be put in. `job` is there if this page has received it. */
@@ -740,6 +793,7 @@ function render() {
             if (job) return job.quit();
             remove(reply.id);
             forget(reply.id);
+            endDoubt(reply.id);
         });
         row.append(words, buttons);
         return row;
