@@ -266,3 +266,18 @@
     border-radius: 0;
     image-rendering: pixelated;
 }
+
+/* How to update the server */
+
+.bgk-guide {
+    text-align: left;
+}
+
+.bgk-guide h3 {
+    text-align: center;
+}
+
+.bgk-guide code {
+    user-select: all;
+    overflow-wrap: anywhere;
+}

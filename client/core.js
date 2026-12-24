@@ -4,6 +4,11 @@ export const BASE = '/api/plugins/bg-keeper';
 export const SETTINGS_KEY = 'background_keeper';
 /** Must match PROTOCOL in server/index.cjs. */
 const PROTOCOL = 1;
+/**
+ * The server plugin that is needed for everything to work. Older ones with the same protocol work as they always did,
+ * so the user is only asked to update. To be raised when something in server/ has changed, not with every version.
+ */
+export const NEEDED_SERVER = '1.2.0';
 
 /** The browser's own fetch, or whatever was there before this extension. */
 export const originalFetch = window.fetch.bind(window);
@@ -21,6 +26,8 @@ export const state = {
     boot: '',
     /** Of the server plugin, which is updated separately */
     version: '',
+    /** It works, but lacks something this version could use */
+    outdated: false,
     /** @type {RegExp|null} */
     paths: null,
     /** @type {RegExp|null} */
@@ -100,6 +107,14 @@ export function post(url, body, options = {}) {
     return originalFetch(url, { method: 'POST', headers: jsonHeaders(), body: JSON.stringify(body), ...options });
 }
 
+/** Test versions like 1.2.0-beta.1 come before 1.2.0. */
+function isOlder(version, than) {
+    const parts = (text) => [...text.split('-')[0].split('.').map(Number), text.includes('-') ? 0 : 1];
+    const [a, b] = [parts(version), parts(than)];
+    const index = a.findIndex((part, i) => part !== b[i]);
+    return index >= 0 && a[index] < b[index];
+}
+
 let checking = null;
 let retryTimer = null;
 
@@ -128,6 +143,7 @@ async function askPlugin() {
         }
         state.boot = info.boot;
         state.version = String(info.version ?? '');
+        state.outdated = isOlder(state.version, NEEDED_SERVER);
         state.paths = new RegExp(info.paths);
         state.hosts = new RegExp(info.hosts);
         state.plugin = 'ready';

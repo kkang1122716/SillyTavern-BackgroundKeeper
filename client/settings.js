@@ -1,6 +1,6 @@
 /** Settings panel. */
 import { disarm } from './backguard.js';
-import { getSettings, post, saveSettings, state } from './core.js';
+import { NEEDED_SERVER, getSettings, post, saveSettings, state } from './core.js';
 import { cancelAll } from './keeper.js';
 import { askPermission, awakeWhile, permissionState, PICTURES, pictureUrl, playSound, testPopup, testPush } from './notify.js';
 
@@ -24,6 +24,7 @@ const HTML = `
             <img data-bgk-mascot alt="" loading="lazy">
             <div class="bgk-status bgk-bubble" data-bgk-status="plugin"></div>
         </div>
+        ${button('update', 'fa-circle-up', '서버 업데이트 방법 보기')}
 
         <section class="bgk-card">
             <h4>요청 지키기</h4>
@@ -118,6 +119,7 @@ function write(path, value) {
 const PLUGIN_TEXT = {
     checking: ['', '서버 플러그인을 확인하는 중이에요.'],
     ready: ['ok', '작동 중이에요.'],
+    outdated: ['bad', '작동 중이지만 서버 업데이트가 필요해요. SillyTavern 서버를 껐다 켜 주세요. 그전까지는 새 기능 일부가 안 돼요.'],
     missing: ['bad', '서버 플러그인이 없어서 요청을 유지할 수 없어요. SillyTavern/plugins 폴더에도 설치하고, config.yaml에서 enableServerPlugins를 true로 바꾼 뒤 실리태번을 다시 켜세요.'],
     mismatch: ['bad', '확장과 서버 플러그인의 버전이 달라요. 둘 다 업데이트하고 실리태번을 다시 켜세요.'],
     offline: ['bad', '서버에 연결할 수 없어요. 잠시 뒤 다시 확인할게요.'],
@@ -130,6 +132,25 @@ const PERMISSION_TEXT = {
     install: ['bad', '아이폰·아이패드에서는 공유 버튼 → "홈 화면에 추가"로 설치한 뒤, 그 아이콘으로 열어야 알림을 쓸 수 있어요.'],
     unsupported: ['bad', '이 브라우저는 알림을 지원하지 않아요.'],
 };
+
+/** How the server plugin is updated. The page can't do that itself. */
+export async function showServerUpdate() {
+    const { callGenericPopup, POPUP_TYPE } = SillyTavern.getContext();
+    await callGenericPopup(`
+<div class="bgk-guide">
+    <h3>서버 업데이트 방법</h3>
+    <p>확장은 새 버전인데 서버 플러그인이 예전 버전(${SillyTavern.libs.lodash.escape(state.version)})이에요. 필요한 버전은 ${NEEDED_SERVER} 이상이에요.</p>
+    <p><b>1. SillyTavern 서버를 껐다 켜요.</b> 켜질 때 저절로 업데이트돼요. 브라우저 탭을 다시 여는 것으로는 안 돼요.</p>
+    <ul>
+        <li>pm2로 켜 둔 서버: <code>pm2 restart sillytavern</code></li>
+        <li>Termux·PC: 실리태번이 돌아가는 창에서 <code>Ctrl+C</code>로 끄고 다시 실행</li>
+        <li>Docker: <code>docker compose restart</code></li>
+    </ul>
+    <p><b>2. 이 페이지를 새로고침해요.</b></p>
+    <p><b>그래도 그대로면</b> SillyTavern 폴더에서 <code>node plugins.js update</code>를 실행하고 서버를 다시 껐다 켜요. ZIP으로 설치했다면 새로 받아서 폴더를 바꿔 넣어야 해요.</p>
+    <p>답장을 받는 중이라면 끝난 뒤에 하세요. 서버가 꺼지면 답장이 중간에 끊겨요.</p>
+</div>`, POPUP_TYPE.TEXT, '', { okButton: '닫기', allowVerticalScrolling: true });
+}
 
 export function initSettings() {
     if (document.getElementById('bgk_settings')) return;
@@ -178,8 +199,10 @@ export function initSettings() {
         showSources();
         root.querySelectorAll('[data-bgk-when]').forEach(x => { x.hidden = !matches(x.dataset.bgkWhen); });
         root.querySelectorAll('[data-bgk-unless]').forEach(x => { x.hidden = matches(x.dataset.bgkUnless); });
-        const [kind, text] = PLUGIN_TEXT[state.plugin];
-        setStatus('plugin', [kind, state.plugin === 'ready' ? `${text} (서버 플러그인 ${state.version})` : text]);
+        const isOutdated = state.ready && state.outdated;
+        const [kind, text] = PLUGIN_TEXT[isOutdated ? 'outdated' : state.plugin];
+        setStatus('plugin', [kind, state.ready ? `${text} (서버 플러그인 ${state.version})` : text]);
+        root.querySelector('[data-bgk-action="update"]').hidden = !isOutdated;
         root.querySelectorAll('[data-bgk-picture]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.bgkPicture === read('notify.icon.source'))));
         const trip = read('keepAwake') ? state.lastTrip : null;
         root.querySelector('[data-bgk-status="trip"]').hidden = !trip;
@@ -218,6 +241,7 @@ export function initSettings() {
     }
 
     const actions = {
+        update: showServerUpdate,
         stop: async () => {
             const stopped = await cancelAll();
             toastr.info(stopped ? `진행 중이던 요청 ${stopped}개를 중지했어요.` : '진행 중인 요청이 없어요.', TITLE);

@@ -31,6 +31,19 @@ function hintAtPlugin() {
     toastr.warning('서버 플러그인도 설치해야 요청을 유지할 수 있어요. 확장 메뉴 → 답장 배달부에서 방법을 확인하세요.', '답장 배달부', { timeOut: 15000 });
 }
 
+/** Updating only the extension is just as easy. Said once a day until it is done. */
+function hintAtServerUpdate() {
+    const key = 'bg-keeper:server-hint';
+    if (!state.outdated) return localStorage.removeItem(key);
+    const today = new Date().toDateString();
+    if (localStorage.getItem(key) === today) return;
+    localStorage.setItem(key, today);
+    toastr.warning('서버 업데이트도 필요해요. SillyTavern 서버를 껐다 켜 주세요. 여기를 누르면 방법이 나와요.', '답장 배달부', {
+        timeOut: 15000,
+        onclick: () => import('./settings.js').then(x => x.showServerUpdate()),
+    });
+}
+
 export async function onActivate() {
     if (activated) return;
     activated = true;
@@ -106,6 +119,7 @@ export async function onActivate() {
     eventSource.once(eventTypes.APP_READY, async () => {
         await checkPlugin();
         hintAtPlugin();
+        hintAtServerUpdate();
         initNotifications();
         recoverSoon(1500);
     });

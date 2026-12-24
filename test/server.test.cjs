@@ -221,3 +221,13 @@ test('a restart loses nothing that was waiting, and tells nothing to others', as
     assert.deepEqual(await (await fetch(`${base}/jobs`, { headers: { user: 'somebody' } })).json(), []);
     assert.deepEqual(asked, ['fast', 'slow']);
 });
+
+test('the versions fit together', () => {
+    const read = (file) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', file), 'utf8');
+    const { version } = JSON.parse(read('package.json'));
+    assert.equal(JSON.parse(read('manifest.json')).version, version);
+    // Asking for a server that doesn't exist yet would never end
+    const needed = /NEEDED_SERVER = '([\d.]+)'/.exec(read('client/core.js'))[1];
+    const number = (text) => text.split('.').reduce((sum, part) => sum * 1000 + Number(part), 0);
+    assert.ok(number(needed) <= number(version), `${needed} > ${version}`);
+});
