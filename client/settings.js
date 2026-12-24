@@ -48,6 +48,7 @@ const HTML = `
                 <h5>무엇을 알릴까요?</h5>
                 ${check('notify.errors', '오류가 났을 때')}
                 ${check('notify.images', '이미지·영상이 완성됐을 때')}
+                ${check('notify.commands', '/gen 명령의 결과가 왔을 때')}
                 ${check('notify.extensions', '다른 확장이 요청한 답변이 왔을 때')}
                 <div class="bgk-sources" data-bgk-when="notify.extensions">
                     <div data-bgk-sources></div>
@@ -177,7 +178,8 @@ export function initSettings() {
         showSources();
         root.querySelectorAll('[data-bgk-when]').forEach(x => { x.hidden = !matches(x.dataset.bgkWhen); });
         root.querySelectorAll('[data-bgk-unless]').forEach(x => { x.hidden = matches(x.dataset.bgkUnless); });
-        setStatus('plugin', PLUGIN_TEXT[state.plugin]);
+        const [kind, text] = PLUGIN_TEXT[state.plugin];
+        setStatus('plugin', [kind, state.plugin === 'ready' ? `${text} (서버 플러그인 ${state.version})` : text]);
         root.querySelectorAll('[data-bgk-picture]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.bgkPicture === read('notify.icon.source'))));
         const trip = read('keepAwake') ? state.lastTrip : null;
         root.querySelector('[data-bgk-status="trip"]').hidden = !trip;

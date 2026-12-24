@@ -130,3 +130,94 @@ test("SillyTavern's private address filter does not block the server itself", as
     const response = await fetch(`http://127.0.0.1:${server.address().port}/run`, { method: 'POST', body: Buffer.concat([length, meta, Buffer.from('{}')]) });
     assert.equal(await response.text(), 'the reply');
 });
+
+test('answers on disk are complete or not there', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { Shelf } = require('../server/shelf.cjs');
+    const folder = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bgk-')), 'kept');
+    const shelf = new Shelf(folder);
+    const body = [Buffer.from('답장의 '), Buffer.from('전체')];
+    const size = Buffer.concat(body).length;
+    const start = await shelf.write('job-one-1', { id: 'job-one-1', size }, body);
+    shelf.writeNow('job-two-2', { id: 'job-two-2', size }, body);
+    // In place, and only if it fits
+    await shelf.update('job-one-1', { id: 'job-one-1', size, n: 'x'.repeat(40) }, start);
+    await shelf.write('job-six-6', { id: 'job-six-6', size, announced: false }, body).then(x => shelf.update('job-six-6', { id: 'job-six-6', size, announced: true }, x));
+    await shelf.write('job-three', { id: 'job-three', size: size + 1 }, body); // Cut off
+    fs.writeFileSync(path.join(folder, 'job-four-4.kept'), 'x');
+    fs.writeFileSync(path.join(folder, 'job-five-5.kept.1.part'), 'x');
+    fs.writeFileSync(path.join(folder, 'notes.txt'), 'not ours');
+    const found = await new Shelf(folder).open();
+    assert.deepEqual(found.map(x => x.description.id).sort(), ['job-one-1', 'job-six-6', 'job-two-2']);
+    assert.equal(found.find(x => x.description.id === 'job-six-6').description.announced, true);
+    assert.equal(found.find(x => x.description.id === 'job-one-1').description.n, undefined);
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['job-one-1.kept', 'job-six-6.kept', 'job-two-2.kept', 'notes.txt']);
+    const read = [];
+    for await (const chunk of shelf.read('job-one-1', start + 10)) read.push(chunk);
+    assert.equal(Buffer.concat(read).toString(), Buffer.concat(body).subarray(10).toString());
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(folder, 'job-one-1.kept')).mode & 0o077, 0);
+});
+
+test('a restart loses nothing that was waiting, and tells nothing to others', async (t) => {
+    const http = require('node:http');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    globalThis.DATA_ROOT = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bgk-'));
+    const plugin = require('../server/index.cjs');
+    const express = {};
+    const router = { get: (route, handler) => { express[`GET ${route}`] = handler; }, post: (route, handler) => { express[`POST ${route}`] = handler; } };
+    await plugin.init(router);
+    let release;
+    const asked = [];
+    const server = http.createServer(async (req, res) => {
+        const url = new URL(req.url, 'http://x');
+        const user = req.headers.user ?? 'me';
+        Object.assign(req, { user: { profile: { handle: user } }, query: Object.fromEntries(url.searchParams) });
+        res.status = (code) => { res.statusCode = code; return res; };
+        res.set = (name, value) => { for (const [key, x] of Object.entries(typeof name === 'string' ? { [name]: value } : name)) res.setHeader(key, x); return res; };
+        res.json = (data) => res.end(JSON.stringify(data));
+        const [, id] = /^\/jobs\/([^/]+)\/stream$/.exec(url.pathname) ?? [];
+        if (id) return express['GET /jobs/:id/stream'](Object.assign(req, { params: { id } }), res);
+        if (express[`${req.method} ${url.pathname}`]) return express[`${req.method} ${url.pathname}`](req, res);
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        asked.push(body);
+        res.setHeader('content-type', 'text/event-stream');
+        res.write('first ');
+        if (body === 'slow') await new Promise(resolve => { release = resolve; });
+        res.end('second');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { await plugin.exit(); server.closeAllConnections(); server.close(); });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const run = (id, body) => {
+        const meta = Buffer.from(JSON.stringify({ id, page: 'page-12345678', url: '/api/backends/chat-completions/generate', headers: { 'x-api-key': 'SECRET' }, kind: 'chat', info: { chatId: 'c' } }));
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(meta.length);
+        return fetch(`${base}/run`, { method: 'POST', body: Buffer.concat([length, meta, Buffer.from(body)]) });
+    };
+    assert.equal(await (await run('job-finished', 'fast')).text(), 'first second');
+    const slow = await run('job-running-', 'slow');
+    await slow.body.getReader().read();
+    await plugin.exit();
+    // Another plugin may need longer to end. Until then pages must not hear that their answers are gone
+    await assert.rejects(fetch(`${base}/jobs/job-finished/stream?offset=0`));
+    await assert.rejects(run('job-too-late', 'late'));
+    release();
+    const folder = path.join(globalThis.DATA_ROOT, '_bg-keeper', 'kept');
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['job-finished.kept', 'job-running-.kept']);
+    for (const file of fs.readdirSync(folder)) assert.ok(!fs.readFileSync(path.join(folder, file), 'utf8').includes('SECRET'));
+
+    await plugin.init(router);
+    const get = async (id, offset = 0, user = 'me') => (await fetch(`${base}/jobs/${id}/stream?offset=${offset}`, { headers: { user } })).text();
+    assert.equal(await get('job-finished'), 'first second');
+    assert.equal(await get('job-finished', 6), 'second');
+    assert.equal(await get('job-finished', 12), '');
+    assert.equal(await get('job-running-'), 'first ');
+    assert.match(await get('job-finished', 0, 'somebody'), /not found/);
+    const list = await (await fetch(`${base}/jobs`)).json();
+    assert.deepEqual(list.map(x => [x.id, x.done, !!x.error, x.info.chatId]).sort(), [['job-finished', true, false, 'c'], ['job-running-', true, true, 'c']]);
+    assert.deepEqual(await (await fetch(`${base}/jobs`, { headers: { user: 'somebody' } })).json(), []);
+    assert.deepEqual(asked, ['fast', 'slow']);
+});

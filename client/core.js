@@ -19,6 +19,8 @@ export const state = {
     /** @type {'checking'|'ready'|'missing'|'mismatch'|'offline'} */
     plugin: 'checking',
     boot: '',
+    /** Of the server plugin, which is updated separately */
+    version: '',
     /** @type {RegExp|null} */
     paths: null,
     /** @type {RegExp|null} */
@@ -26,6 +28,11 @@ export const state = {
     pageId: newId(),
     unloading: false,
     generationType: 'normal',
+    /**
+     * Avatar of the character whose chat is on the screen. "/ask" selects another one for a moment.
+     * @type {string|null} Empty without a character, null if not known yet
+     */
+    shown: null,
     /** Type of the text completion request that is about to be sent, if it was announced. */
     textRequestType: '',
     /** @type {{ ok: boolean, text: string }|null} How the page fared in the background */
@@ -51,6 +58,8 @@ const DEFAULTS = Object.freeze({
         whenVisible: false,
         errors: true,
         images: false,
+        /** Results of the commands /gen and /genraw */
+        commands: true,
         /** Answers that other extensions asked an AI for */
         extensions: false,
         /** Folder of the extension -> its name, and whether its answers are announced */
@@ -118,6 +127,7 @@ async function askPlugin() {
             return;
         }
         state.boot = info.boot;
+        state.version = String(info.version ?? '');
         state.paths = new RegExp(info.paths);
         state.hosts = new RegExp(info.hosts);
         state.plugin = 'ready';

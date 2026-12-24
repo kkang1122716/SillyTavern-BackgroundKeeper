@@ -20,6 +20,26 @@ const queues = new Map();
 /** @type {Set<{ controller: AbortController|null, wake: (() => void)|null }>} */
 const saving = new Set();
 
+const CHATS = new Set(['/api/chats/save', '/api/chats/group/save']);
+/** @type {{ startedAt: number, chatId: string }[]} The latest chat saves that have succeeded */
+const saved = [];
+
+/** Takes note of SillyTavern's chat saves. Nothing about them is changed here. */
+export function watchSave(input, result) {
+    if (!CHATS.has(input)) return;
+    const { streamingProcessor, getCurrentChatId } = SillyTavern.getContext();
+    // While a reply is being drawn, only a part of it is saved
+    if (streamingProcessor && !streamingProcessor.isFinished && !streamingProcessor.isStopped) return;
+    const entry = { startedAt: Date.now(), chatId: getCurrentChatId?.() ?? '' };
+    result.then(({ ok }) => {
+        if (ok) saved.unshift(entry);
+        saved.length = Math.min(saved.length, 20);
+    }, () => { });
+}
+
+/** Whether a chat has been saved with everything it had at that time. */
+export const wasSaved = (chatId, since) => saved.some(x => x.startedAt >= since && (!chatId || x.chatId === chatId));
+
 /** @returns {string} The address, if this is a save we look after */
 export function getSave(input, init) {
     if (typeof input !== 'string' || !PATHS.has(input) || String(init?.method).toUpperCase() !== 'POST') return '';

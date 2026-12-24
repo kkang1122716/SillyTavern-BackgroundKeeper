@@ -2,8 +2,8 @@
  * Paw Post (formerly Background Keeper) - server plugin
  *
  * SillyTavern stops a request to the AI when the browser connection closes. Here every request runs in a "job" that
- * belongs to the server: the job calls SillyTavern's own endpoint over a local connection, keeps the response in
- * memory, and the browser can attach to it again at any byte.
+ * belongs to the server: the job calls SillyTavern's own endpoint over a local connection, keeps the response, and the
+ * browser can attach to it again at any byte. What nobody has collected is put on disk (shelf.cjs).
  *
  * Based on the idea of SillyTavern-ResumableGen by Sakura-Byte (AGPL-3.0).
  */
@@ -15,10 +15,12 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { EventEmitter } = require('node:events');
+const { pipeline } = require('node:stream');
 const { pathSource, hostSource, parseTarget } = require('./targets.cjs');
 const { ReplyDetector } = require('./empty.cjs');
 const { extractPreview } = require('./preview.cjs');
 const { PushStore } = require('./push.cjs');
+const { Shelf } = require('./shelf.cjs');
 const { version } = require('../package.json');
 
 /** Must match PROTOCOL in client/index.js. */
@@ -30,9 +32,14 @@ const BOOT = crypto.randomUUID();
 
 const MB = 1024 * 1024;
 const MAX_BODY = 500 * MB; // Same as SillyTavern
-/** Finished responses that wait for a page. Small rented servers have little memory: 1 GB of it means 51 MB here. */
+/** Finished responses in memory. Small rented servers have little of it: 1 GB means 51 MB here. */
 const MAX_KEPT_BYTES = Math.min(256 * MB, Math.max(32 * MB, os.totalmem() * 0.05));
-const FINISHED_TTL = 3 * 60 * 60 * 1000;
+/** Finished responses on disk */
+const MAX_SHELF_BYTES = 256 * MB;
+const DAY = 24 * 60 * 60 * 1000;
+/** Only the page that asked can use an answer, unless it is a text that recovery.js can offer to another one. */
+const FINISHED_TTL = DAY;
+const OFFERED_TTL = 3 * DAY;
 /** Answer before proxies and tunnels give up on a silent request; the client simply asks again. */
 const HEAD_WAIT = 45 * 1000;
 /** A page in the background gets a streamed reply in a few large pieces, so the phone can rest in between. */
@@ -41,6 +48,11 @@ const HOLD_INTERVAL = 25 * 1000;
 const RETRY_DELAY = 1000;
 /** How long a page has to confirm a finished reply before it counts as asleep. */
 const PUSH_DELAY = 5 * 1000;
+/** A confirmed chat reply is usually forgotten within seconds, once the chat is saved. */
+const SAVED_DELAY = 20 * 1000;
+/** After a restart pages need a moment to come back, and old news is not announced any more. */
+const LATE_PUSH_DELAY = 20 * 1000;
+const LATE_PUSH_AGE = 10 * 60 * 1000;
 /** A confirmed response stays a little longer, because the answer to the confirmation can get lost as well. */
 const CONFIRMED_TTL = 60 * 1000;
 
@@ -56,6 +68,10 @@ const cancelled = new Set();
 let cleanupTimer = null;
 /** @type {PushStore} */
 let push;
+/** @type {Shelf|null} Null if the disk can't be used. Then everything stays in memory */
+let shelf = null;
+/** The server is about to end */
+let closing = false;
 
 function remember(id) {
     cancelled.add(id);
@@ -96,6 +112,16 @@ class Job extends EventEmitter {
         this.error = '';
         this.received = false;
         this.pushed = false;
+        /** Cut off by the end of the server */
+        this.interrupted = false;
+        /** Whether it was decided if this is announced */
+        this.announced = false;
+        /** Where the response begins in its file. While it is 0, the response is in memory */
+        this.shelved = 0;
+        this.shelving = false;
+        /** The disk is full, for example */
+        this.unwritable = false;
+        this.result = null;
         this.viewers = 0;
         this.request = null;
         this.orphanTimer = null;
@@ -153,10 +179,86 @@ class Job extends EventEmitter {
         this.request = null;
         clearTimeout(this.orphanTimer);
         this.emit('end');
-        if (this.notify && !this.cancelled) {
-            setTimeout(() => this.sendPush().catch(error => console.warn('[bg-keeper] Notification failed:', error.message)), PUSH_DELAY).unref?.();
-        }
+        if (closing) return;
+        // Most answers are collected before this, and never touch the disk. What the user has stopped is gone by then
+        setTimeout(() => {
+            this.announce();
+            if (!this.received) this.shelve();
+        }, PUSH_DELAY).unref?.();
         trim();
+    }
+
+    announce() {
+        if (!this.notify || this.cancelled || this.announced) return;
+        this.announced = true;
+        this.sendPush().catch(error => console.warn('[bg-keeper] Notification failed:', error.message)).finally(() => {
+            // Not once more after the next restart
+            this.updateShelf();
+        });
+    }
+
+    /** What has changed since it was written. The file may be gone meanwhile. */
+    updateShelf() {
+        if (this.shelved) shelf?.update(this.id, this.describe(), this.shelved).catch(() => { });
+    }
+
+    /** Whether it would be missed after a restart. 499: stopped before there was anything */
+    get isWorthKeeping() {
+        return this.done && this.status !== 499 && !this.shelved && (!this.received || this.kind === 'chat') && jobs.get(this.id) === this;
+    }
+
+    /** Moves the response from memory to disk. */
+    async shelve() {
+        if (!shelf || this.shelving || !this.isWorthKeeping) return;
+        this.shelving = true;
+        try {
+            const { received } = this;
+            const start = await shelf.write(this.id, this.describe(), this.chunks);
+            // exit() has written it as well
+            if (closing) return;
+            // Collected or stopped while it was being written
+            if (jobs.get(this.id) !== this) return shelf.remove(this.id);
+            this.shelved = start;
+            this.chunks = [];
+            if (this.received !== received) this.updateShelf();
+        } catch (error) {
+            this.unwritable = true;
+            console.warn('[bg-keeper] An answer could not be written to disk and stays in memory:', error.message);
+        } finally {
+            this.shelving = false;
+        }
+    }
+
+    /** The same, without waiting. */
+    shelveNow() {
+        if (!shelf || !this.isWorthKeeping) return;
+        try {
+            shelf.writeNow(this.id, this.describe(), this.chunks);
+        } catch (error) {
+            console.warn('[bg-keeper] An answer could not be written to disk:', error.message);
+        }
+    }
+
+    /** Everything that is needed after a restart. The request itself, with its headers and keys, is never written. */
+    describe() {
+        const { id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, received, pushed, announced, interrupted, cancelled } = this;
+        return {
+            id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, received, pushed, announced, interrupted, cancelled,
+            url: this.target.external ? this.target.url.origin + this.target.url.pathname : this.target.url.pathname,
+            result: notify ? this.outcome() : null,
+        };
+    }
+
+    /** @returns {Job|null} */
+    static restore(description, start) {
+        const target = parseTarget(description.url);
+        if (!target || !ID.test(description.id)) return null;
+        const job = new Job(description.id, String(description.user), target, description);
+        clearTimeout(job.orphanTimer);
+        for (const key of ['createdAt', 'finishedAt', 'status', 'statusMessage', 'headers', 'size', 'error', 'retries', 'empty', 'received', 'pushed', 'announced', 'interrupted', 'cancelled', 'result']) job[key] = description[key];
+        job.done = true;
+        job.shelved = start;
+        return job;
     }
 
     stop(reason) {
@@ -180,11 +282,14 @@ class Job extends EventEmitter {
     }
 
     outcome() {
+        if (this.result) return this.result;
         // Images are only checked for an error message, and those are short
         const skip = this.kind === 'image' && this.size > MB;
         const { text, error } = skip ? { text: '', error: '' } : extractPreview(this.chunks, this.contentType);
         const failure = error || this.error || (this.status >= 400 ? `HTTP ${this.status}` : '');
-        return { text, failure };
+        const result = { text, failure };
+        if (this.done) this.result = result;
+        return result;
     }
 
     /** Runs only if no page has confirmed the reply: the page is suspended or gone. */
@@ -192,7 +297,7 @@ class Job extends EventEmitter {
         if (this.received || this.cancelled || !jobs.has(this.id)) return;
         const { device, title, body, errorTitle, errorBody, icon, tag, mode, errors, single } = this.notify;
         // Extensions often ask in several parts. The last one speaks for all
-        if (single && [...jobs.values()].some(x => x !== this && x.page === this.page && x.notify?.tag === tag && (!x.done || x.finishedAt > this.finishedAt))) return;
+        if (single && [...jobs.values()].some(x => x !== this && x.page === this.page && x.notify?.tag === tag && (!x.done || x.finishedAt > this.finishedAt || (x.finishedAt === this.finishedAt && x.id > this.id)))) return;
         if (!push.has(this.user, device)) return;
         const { text, failure } = this.outcome();
         if (failure && !errors) return;
@@ -224,15 +329,25 @@ class Job extends EventEmitter {
     }
 }
 
+function drop(job) {
+    jobs.delete(job.id);
+    if (job.shelved) shelf?.remove(job.id);
+}
+
 /** Forgets finished jobs that are too old, or too many to keep. Running jobs are never touched. */
 function trim() {
-    let bytes = 0;
+    let inMemory = 0;
+    let onDisk = 0;
     const finished = [...jobs.values()].filter(job => job.done).sort((a, b) => Number(a.received) - Number(b.received) || b.finishedAt - a.finishedAt);
     for (const job of finished) {
-        bytes += job.size;
-        const expired = Date.now() - job.finishedAt > FINISHED_TTL;
+        if (job.shelved) onDisk += job.size; else inMemory += job.size;
+        if (job.viewers > 0) continue;
+        const expired = Date.now() - job.finishedAt > (job.info ? OFFERED_TTL : FINISHED_TTL);
         // The newest one stays whatever its size: its page may only be asleep
-        if (job.viewers <= 0 && (expired || (bytes > MAX_KEPT_BYTES && job !== finished[0]))) jobs.delete(job.id);
+        const tooMany = job !== finished[0] && (job.shelved ? onDisk > MAX_SHELF_BYTES : inMemory > MAX_KEPT_BYTES);
+        if (expired) drop(job);
+        else if (tooMany && shelf && job.isWorthKeeping && !job.unwritable) job.shelve();
+        else if (tooMany) drop(job);
     }
 }
 
@@ -376,8 +491,8 @@ function attach(job, offset, res, hold = false) {
     };
     const write = (chunk) => { if (holding) held.push(chunk); else res.write(chunk); };
     const end = () => {
-        // A stopped response must not look like a complete one
-        if (job.cancelled) {
+        // A stopped response must not look like a complete one. If the server ends, the page asks the next one
+        if (job.cancelled || closing) {
             res.destroy();
         } else {
             flush();
@@ -409,6 +524,18 @@ function attach(job, offset, res, hold = false) {
         res.statusCode = job.status;
         if (job.statusMessage) res.statusMessage = job.statusMessage;
         res.flushHeaders();
+        if (job.shelved && offset >= job.size) {
+            res.end();
+            return leave();
+        }
+        if (job.shelved) {
+            pipeline(shelf.read(job.id, job.shelved + offset), res, (error) => {
+                // Somebody has deleted the file
+                if (error?.code === 'ENOENT') drop(job);
+                leave();
+            });
+            return;
+        }
         job.from(offset).forEach(write);
         if (job.done) {
             res.end();
@@ -434,7 +561,14 @@ function attach(job, offset, res, hold = false) {
 const missing = (res) => res.set('X-BGK-Missing', '1').status(404).json({ error: 'job not found' });
 const gone = (res) => res.set('X-BGK-Cancelled', '1').status(410).json({ error: 'cancelled' });
 
+/** The process may live a little longer than this plugin. The next one has the answers, so the page must try again. */
+function isOver(req) {
+    if (closing) req.socket.destroy();
+    return closing;
+}
+
 function findJob(req, res) {
+    if (isOver(req)) return null;
     const job = jobs.get(String(req.params.id));
     if (job && job.user === userOf(req)) return job;
     missing(res);
@@ -474,6 +608,8 @@ async function startRun(req, res) {
         if (!res.destroyed) res.status(error.status ?? 400).json({ error: error.message });
         return;
     }
+    // Not before the request has been read completely, which takes time
+    if (isOver(req)) return;
     const { meta, body } = input;
     const user = userOf(req);
     const target = parseTarget(meta?.url);
@@ -503,13 +639,40 @@ function stopJobs(user, filter) {
         if (!job.done) count++;
         remember(job.id);
         job.stop('중지했어요');
-        jobs.delete(job.id);
+        drop(job);
     }
     return count;
 }
 
+/** Finds what the server had kept before it was restarted. */
+async function openShelf(folder) {
+    try {
+        shelf = new Shelf(folder);
+        const late = [];
+        for (const { description, start } of await shelf.open()) {
+            const job = Job.restore(description, start);
+            if (!job) {
+                shelf.remove(description.id);
+                continue;
+            }
+            jobs.set(job.id, job);
+            if (!job.received && Date.now() - job.finishedAt < LATE_PUSH_AGE) late.push(job);
+        }
+        const announce = () => { for (const job of late) setTimeout(() => job.announce(), LATE_PUSH_DELAY).unref?.(); };
+        // SillyTavern may have a lot to do before pages can reach it
+        if (late.length && process.serverEvents) process.serverEvents.once('server-started', announce); else announce();
+        trim();
+    } catch (error) {
+        shelf = null;
+        console.warn('[bg-keeper] The data folder cannot be used. Answers will not survive a restart:', error.message);
+    }
+}
+
 async function init(router) {
-    push = new PushStore(path.join(globalThis.DATA_ROOT ?? path.join(process.cwd(), 'data'), '_bg-keeper'));
+    const folder = path.join(globalThis.DATA_ROOT ?? path.join(process.cwd(), 'data'), '_bg-keeper');
+    push = new PushStore(folder);
+    closing = false;
+    await openShelf(path.join(folder, 'kept'));
     const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
 
     router.get('/info', (_req, res) => res.set('Cache-Control', 'no-store').json({ version, protocol: PROTOCOL, boot: BOOT, paths: pathSource, hosts: hostSource }));
@@ -533,15 +696,23 @@ async function init(router) {
         if (!job.done || !(Number(req.body?.bytes) >= job.size)) return res.json({ complete: false });
         job.received = true;
         const { text, failure } = job.notify ? job.outcome() : { text: '', failure: '' };
-        res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure, retries: job.retries, empty: job.empty });
+        res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure, retries: job.retries, empty: job.empty, interrupted: job.interrupted });
         // Chat replies stay until the chat is saved, in case the page dies before that
-        if (job.kind !== 'chat') setTimeout(() => jobs.delete(job.id), CONFIRMED_TTL).unref?.();
+        if (job.kind === 'chat') {
+            job.updateShelf();
+            setTimeout(() => job.shelve(), SAVED_DELAY).unref?.();
+            return;
+        }
+        // Must not be offered again after a restart
+        if (job.shelved) shelf?.remove(job.id);
+        setTimeout(() => drop(job), CONFIRMED_TTL).unref?.();
     });
     router.post('/forget', (req, res) => {
+        if (isOver(req)) return;
         const ids = new Set(Array.isArray(req.body?.ids) ? req.body.ids : []);
         for (const id of ids) {
             const job = jobs.get(id);
-            if (job?.done && job.user === userOf(req)) jobs.delete(id);
+            if (job?.done && job.user === userOf(req)) drop(job);
         }
         res.json({ ok: true });
     });
@@ -580,7 +751,15 @@ async function init(router) {
 
 async function exit() {
     clearInterval(cleanupTimer);
-    for (const job of jobs.values()) job.stop('서버가 종료됐어요');
+    closing = true;
+    for (const job of jobs.values()) {
+        // What has arrived so far is kept as well
+        const { request } = job;
+        job.interrupted = !job.done;
+        job.finish('SillyTavern 서버가 꺼져서 답장이 중간에 끊겼어요');
+        job.shelveNow();
+        request?.destroy();
+    }
     jobs.clear();
 }
 

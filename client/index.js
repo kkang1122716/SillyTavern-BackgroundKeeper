@@ -66,10 +66,32 @@ export async function onActivate() {
     }, { capture: true });
 
     const { eventSource, eventTypes, actions } = SillyTavern.getContext();
-    eventSource.on(eventTypes.CHAT_CHANGED, () => recoverSoon(1500));
+    eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        const { characters, characterId, groupId } = SillyTavern.getContext();
+        state.shown = groupId ? '' : characters?.[characterId]?.avatar ?? '';
+        recoverSoon(1500);
+    });
+    eventSource.on(eventTypes.CHARACTER_RENAMED, (from, to) => { if (state.shown === from) state.shown = to; });
     // Text completion requests don't say what they are for, so the last announced generation is remembered
-    eventSource.on(eventTypes.GENERATION_STARTED, (type, _options, dryRun) => { if (!dryRun) state.generationType = type || 'normal'; });
-    eventSource.on(eventTypes.GENERATE_AFTER_DATA, (_data, dryRun) => { if (!dryRun) state.textRequestType = state.generationType; });
+    // An extension may ask something quietly while a reply is being prepared
+    let outer = '';
+    let isPreparing = false;
+    eventSource.on(eventTypes.GENERATION_STARTED, (type, _options, dryRun) => {
+        if (dryRun) return;
+        if (type !== 'quiet') isPreparing = true;
+        else if (isPreparing && state.generationType !== 'quiet') outer = state.generationType;
+        state.generationType = type || 'normal';
+    });
+    eventSource.on(eventTypes.GENERATE_AFTER_DATA, (_data, dryRun) => {
+        if (dryRun) return;
+        state.textRequestType = state.generationType;
+        if (state.generationType !== 'quiet') {
+            isPreparing = false;
+            outer = '';
+        } else if (outer) {
+            state.generationType = outer;
+        }
+    });
 
     initBackGuard();
     // Not needed to start, and SillyTavern holds back the other extensions until the files above are here

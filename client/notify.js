@@ -61,16 +61,17 @@ export function describeNotification(kind, from = '') {
     const texts = cute ? CUTE_TEXT : DEFAULT_TEXT;
     const names = (text) => text.replaceAll('{{char}}', () => name2 || '캐릭터').replaceAll('{{user}}', () => name1 || '');
     const isImage = kind === 'image';
+    const isCommand = kind === 'command';
     // Often JSON meant for the extension, so nothing of it is shown
     const isExtension = kind === 'other' || kind === 'quiet';
     return {
         device: localStorage.getItem(DEVICE_KEY) ?? '',
-        title: isExtension && from ? from : names(custom ? notify.title || texts.title : texts.title),
-        body: isImage ? (cute ? '그림이 배달됐어요!' : '이미지가 완성됐어요.') : isExtension ? (cute ? '기다리던 답변이 배달됐어요!' : '기다리던 답변이 도착했어요.') : names(custom ? notify.body : texts.body),
+        title: isCommand ? '/gen' : isExtension && from ? from : names(custom ? notify.title || texts.title : texts.title),
+        body: isCommand ? (cute ? '/gen 결과가 배달됐어요!' : '/gen 결과가 도착했어요.') : isImage ? (cute ? '그림이 배달됐어요!' : '이미지가 완성됐어요.') : isExtension ? (cute ? '기다리던 답변이 배달됐어요!' : '기다리던 답변이 도착했어요.') : names(custom ? notify.body : texts.body),
         errorTitle: texts.errorTitle,
         errorBody: texts.errorBody,
         icon: getIcon(),
-        tag: isImage ? 'bg-keeper-image' : isExtension ? 'bg-keeper-extension' : 'bg-keeper-reply',
+        tag: isImage ? 'bg-keeper-image' : isCommand ? 'bg-keeper-command' : isExtension ? 'bg-keeper-extension' : 'bg-keeper-reply',
         mode: notify.mode,
         errors: notify.errors,
         single: isExtension,

@@ -4,8 +4,8 @@
  */
 import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } from './core.js';
 import { awakeWhile, describeNotification, notifyDone } from './notify.js';
-import { getSave, save } from './saves.js';
-import { getSource, whoAsks } from './sources.js';
+import { getSave, save, wasSaved, watchSave } from './saves.js';
+import { COMMAND, getSource, whoAsks } from './sources.js';
 
 /** Tries without any progress before giving up. With the delays below this is about ten minutes. */
 const MAX_TRIES = 125;
@@ -17,11 +17,16 @@ const MAX_REFUSALS = 5;
 
 /** @type {Set<Kept>} Requests this page is waiting for */
 const active = new Set();
+export const isWaitingFor = (id) => [...active].some(job => job.id === id);
+export const comingReplies = () => [...active].filter(job => job.kind === 'chat');
+/** Requests the user has stopped, until the server knows @type {Set<string>} */
+const stopping = new Set();
+export const isStopping = (id) => stopping.has(id);
 
 /**
  * @typedef {object} Kept
  * @property {string} id
- * @property {string} kind 'chat' | 'quiet' | 'image' | 'other'
+ * @property {string} kind 'chat' | 'command' | 'quiet' | 'image' | 'other'
  * @property {any} notify
  * @property {number} received Bytes received
  * @property {boolean} accepted The server has the request
@@ -30,6 +35,9 @@ const active = new Set();
  * @property {AbortController|null} connection
  * @property {(() => void)|null} wake Ends the current waiting time
  * @property {boolean} stopped Ended with "stop everything"
+ * @property {string} [boot] The server it was sent to
+ * @property {any} [info] Where the reply belongs
+ * @property {number} [arrivedAt] From when on a saved chat can contain the reply
  */
 
 export function installFetchHook() {
@@ -38,12 +46,19 @@ export function installFetchHook() {
         let url = null;
         try {
             const path = getSave(input, init);
-            if (path) return save(path, init);
+            if (path) {
+                const result = save(path, init);
+                watchSave(input, result);
+                return result;
+            }
             url = getTarget(input, init);
         } catch {
             // Not ours to judge; the browser reports what is wrong with it
         }
-        return url ? keptFetch(input, init, url) : originalFetch(input, init);
+        if (url) return keptFetch(input, init, url);
+        const result = originalFetch(input, init);
+        watchSave(input, result);
+        return result;
     };
     hooked.bgKeeper = true;
     window.fetch = hooked;
@@ -63,30 +78,35 @@ function getTarget(input, init) {
     return settings.external && url.protocol === 'https:' && !url.port && state.hosts.test(url.hostname) ? url : null;
 }
 
-/** Finds out what a request is for. Only replies in the chat are announced and recovered. */
-function classify(url, body) {
+/** Finds out what a request is for. Replies in the chat and results of commands can be recovered. */
+function classify(url, body, asking) {
     if (/\/(generate-image|generate-video|image\/generate)$|^\/api\/(sd\/|plugins\/[\w-]+\/generate$)/.test(url.pathname)) return { kind: 'image' };
     let type = '';
     if (url.pathname === '/api/backends/chat-completions/generate') {
         // SillyTavern puts the type first. Requests that extensions build themselves don't have one.
         type = /^\{"type":"(\w+)"/.exec(new TextDecoder().decode(body.slice(0, 64)))?.[1] ?? '';
+        // It was announced for this one
+        if (type) state.textRequestType = '';
     } else if (/^\/api\/(backends\/(text-completions|kobold)|novelai|horde)\/generate(-text)?$/.test(url.pathname)) {
         type = state.textRequestType;
         state.textRequestType = '';
     }
-    if (!type) return { kind: 'other' };
-    return type === 'quiet' ? { kind: 'quiet' } : { kind: 'chat', type };
+    if (type && type !== 'quiet') return { kind: 'chat', type };
+    if (asking === COMMAND) return { kind: 'command', type: 'command' };
+    return { kind: type ? 'quiet' : 'other' };
 }
 
-/** Where a chat reply belongs, in case this page doesn't live to see it. */
+/** Where a reply belongs, in case this page doesn't live to see it. */
 function describeChat(type, url) {
     const context = SillyTavern.getContext();
     const last = context.chat?.at(-1);
     const character = context.characters?.[context.characterId];
+    const isElsewhere = !context.groupId && state.shown !== null && state.shown !== (character?.avatar ?? '');
     return {
         type,
         path: url.pathname,
-        chatId: context.getCurrentChatId?.() ?? '',
+        // Empty: it can only be copied
+        chatId: isElsewhere ? '' : context.getCurrentChatId?.() ?? '',
         groupId: context.groupId ?? null,
         name: context.name2 ?? '',
         avatar: character?.avatar ?? '',
@@ -129,9 +149,15 @@ function wait(job, ms) {
     });
 }
 
-/** Leaves out a request the user has stopped; tells the server about it. */
-function cancelOnServer(ids, keepalive = false) {
-    post(`${BASE}/cancel`, { ids }, { keepalive }).catch(() => { });
+/** Tells the server what the user has stopped, also if the connection is lost right now. */
+function cancelOnServer(ids, keepalive = false, tries = 0) {
+    ids.forEach(id => stopping.add(id));
+    post(`${BASE}/cancel`, { ids }, { keepalive }).then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        ids.forEach(id => stopping.delete(id));
+    }).catch(() => {
+        if (tries < 100 && !state.unloading) setTimeout(cancelOnServer, Math.min(5000, 500 * 2 ** tries), ids, false, tries + 1);
+    });
 }
 
 async function keptFetch(input, init, url) {
@@ -144,9 +170,10 @@ async function keptFetch(input, init, url) {
     if (signal.aborted) throw abortReason(signal);
 
     const settings = getSettings();
-    const { kind, type } = classify(url, body);
+    const { kind, type } = classify(url, body, asking);
     const wanted = {
         chat: true,
+        command: settings.notify.commands,
         image: settings.notify.images,
         // Not for vectors, translation services and the like
         other: !!asking && settings.notify.extensions,
@@ -159,6 +186,7 @@ async function keptFetch(input, init, url) {
     const job = {
         id: newId(), kind, notify: announce ? describeNotification(kind, source?.name) : null,
         received: 0, accepted: false, held: false, ended: false, connection: null, wake: null, stopped: false,
+        info: type ? describeChat(type, url) : null,
     };
     const meta = new TextEncoder().encode(JSON.stringify({
         id: job.id,
@@ -166,7 +194,7 @@ async function keptFetch(input, init, url) {
         url: url.origin === location.origin ? url.pathname + url.search : url.href,
         headers: Object.fromEntries(request.headers),
         kind,
-        info: kind === 'chat' ? describeChat(type, url) : null,
+        info: job.info,
         notify: job.notify,
         orphanMinutes: settings.orphanMinutes,
         retries: settings.retry.enabled && (kind === 'chat' || settings.retry.extensions) ? settings.retry.max : 0,
@@ -230,6 +258,7 @@ async function connect(job, payload, signal) {
                 response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=${job.received}${job.held ? '&hold=1' : ''}`, { headers: jsonHeaders(), ...options });
             } else {
                 sent = true;
+                job.boot = state.boot;
                 response = await originalFetch(`${BASE}/run`, {
                     method: 'POST',
                     headers: { ...jsonHeaders(), 'Content-Type': 'application/octet-stream' },
@@ -252,7 +281,7 @@ async function connect(job, payload, signal) {
                 // It never arrived: send it again. If it had arrived, or the server has restarted since, the AI may
                 // already have been asked, and asking twice would cost twice.
                 if (job.ended) throw new GoneError();
-                if (job.accepted || await hasRestarted()) throw new FinalError('Paw Post: the server no longer has this request (it was probably restarted).');
+                if (job.accepted || await hasRestarted(job)) throw new FinalError('Paw Post: the server no longer has this request (it was probably restarted).');
                 sent = false;
             } else if (status < 500 && !job.accepted) {
                 // Session expired, too large, ... SillyTavern shows it like any other refusal
@@ -270,18 +299,20 @@ async function connect(job, payload, signal) {
     }
 }
 
-async function hasRestarted() {
+/** Whether it is another server than the one this request was sent to. */
+async function hasRestarted(job) {
     const response = await originalFetch(`${BASE}/info`, { headers: jsonHeaders(), cache: 'no-store' });
     if (!response.ok) throw new TypeError('no answer');
     const { boot } = await response.json();
-    const restarted = boot !== state.boot;
     state.boot = boot;
-    return restarted;
+    return boot !== job.boot;
 }
 
 /** The body handed to the caller: one stream, made of as many connections as it takes. */
 function relay(job, first, payload, signal, finish) {
     let cancelled = false;
+    // SillyTavern passes streams on without a type
+    const isStream = !/^application\/json/i.test(first.headers.get('content-type') ?? '');
     return new ReadableStream({
         start(controller) {
             // Reads ahead on purpose. SillyTavern stops reading at [DONE], but the end still has to be confirmed.
@@ -311,13 +342,17 @@ function relay(job, first, payload, signal, finish) {
                     if (cancelled) return;
                     if (done) break;
                     job.received += value.byteLength;
+                    // SillyTavern saves a streamed reply when it reads its last line, which may be before the end. Until then
+                    // it is drawing, and saves don't count. Any other reply is handed over after the confirmation
+                    if (isStream) job.arrivedAt ??= Date.now();
                     controller.enqueue(value);
                 }
                 job.ended = true;
                 const result = await confirm(job);
                 job.ended = result.complete;
                 if (result.complete) {
-                    if (result.error) throw new FinalError(result.error);
+                    // A part of a reply is better ended than failed: then SillyTavern shows all of it, and saves it
+                    if (result.error && !(result.interrupted && job.kind === 'chat' && !mayUseTools(job))) throw new FinalError(result.error);
                     return;
                 }
             } catch (error) {
@@ -342,6 +377,9 @@ function relay(job, first, payload, signal, finish) {
     }
 }
 
+/** Then a reply may break off within a call, which would be carried out without what it was called with. */
+const mayUseTools = ({ info }) => info.path.includes('chat-completions') && !!SillyTavern.getContext().canPerformToolCalls?.(info.type);
+
 /** Ends the connection on purpose; the next one continues at the same byte. */
 function switchConnection(job) {
     job.connection?.abort();
@@ -358,18 +396,28 @@ async function confirm(job) {
     const result = await response.json();
     if (result.complete) {
         if (result.retries) toastr.info(`빈 답장이 와서 ${result.retries}번 다시 요청했어요.${result.empty ? ' 그래도 비어 있어요.' : ''}`, '답장 배달부');
+        if (result.interrupted && (job.kind === 'chat' || job.kind === 'command')) toastr.warning('SillyTavern 서버가 꺼졌다 켜져서 답장이 중간에 끊겼어요.', '답장 배달부', { timeOut: 10000 });
         if (job.notify && !result.pushed) notifyDone(job.notify, result, () => [...active].some(x => x !== job && x.notify?.tag === job.notify.tag));
-        if (job.kind === 'chat') forgetWhenSaved(job.id);
+        if (job.kind === 'chat') forgetWhenSaved(job);
     }
     return result;
 }
 
-/** Once the generation is over the reply is in the saved chat, and the server's copy isn't needed any more. */
-function forgetWhenSaved(id) {
+/**
+ * Once the chat has been saved with the reply, the server's copy isn't needed any more. That can take a while: SillyTavern
+ * first lets other extensions, for example a translator, do their work. If it never happens, the copy stays, and
+ * recovery.js finds out later whether the reply is in the chat.
+ */
+function forgetWhenSaved({ id, info, arrivedAt = Date.now() }) {
     let tries = 0;
     const check = () => {
-        if (SillyTavern.getContext().isGenerating?.()) return setTimeout(check, 2000);
-        post(`${BASE}/forget`, { ids: [id] }).catch(() => { if (++tries < 20) setTimeout(check, 10000); });
+        // What is written for the user goes into the input field
+        const isDone = info.type === 'impersonate' ? !SillyTavern.getContext().isGenerating?.() : wasSaved(info.chatId, arrivedAt);
+        if (!isDone) {
+            if (++tries < 200) setTimeout(check, 3000);
+            return;
+        }
+        post(`${BASE}/forget`, { ids: [id] }).catch(() => { if (++tries < 200) setTimeout(check, 10000); });
     };
     setTimeout(check, 5000);
 }

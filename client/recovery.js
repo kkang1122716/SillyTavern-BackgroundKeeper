@@ -1,7 +1,11 @@
 /** Replies that finished after the phone had thrown the page away: offers to put them where they belong. */
 import { BASE, jsonHeaders, originalFetch, post, state } from './core.js';
+import { comingReplies, isStopping, isWaitingFor } from './keeper.js';
+import { wasSaved } from './saves.js';
 
 let busy = false;
+/** Asked to look again meanwhile */
+let again = false;
 let timer = null;
 /** How long a finished reply is left to its own page: to collect it, and to save it once it has it. */
 const COLLECTING = 6000;
@@ -11,16 +15,26 @@ const seen = new Set();
 const TITLE = '답장 배달부';
 
 export async function checkRecovery() {
-    if (!state.ready || busy) return;
+    if (!state.ready) return;
+    if (busy) {
+        again = true;
+        return;
+    }
     busy = true;
+    again = false;
     try {
         const response = await originalFetch(`${BASE}/jobs`, { headers: jsonHeaders(), cache: 'no-store' });
         if (!response.ok) return;
         const context = SillyTavern.getContext();
         const chatId = context.getCurrentChatId?.();
-        // A page that is still alive collects its own replies
-        const lost = (await response.json()).filter(job => job.kind === 'chat' && job.info && job.page !== state.pageId && !job.attached && !seen.has(job.id));
-        /** @type {Map<string, string>} Chats with waiting replies, and the character's name */
+        // A page that is still alive collects its own replies, unless it had to give up
+        const isOurs = (job) => job.page === state.pageId && (!job.done || job.received || isWaitingFor(job.id));
+        const lost = (await response.json()).filter(job => (job.kind === 'chat' || (job.kind === 'command' && !job.received)) && job.info && !isOurs(job) && !isStopping(job.id) && !job.attached && !seen.has(job.id));
+        // A copied character has chats with the same names
+        const { characters, characterId, groupId } = context;
+        const avatar = characters?.[characterId]?.avatar ?? '';
+        const isHere = ({ info }) => info.chatId === chatId && (info.groupId || groupId ? info.groupId === groupId : info.avatar === avatar || !characters.some(x => x.avatar === info.avatar));
+        /** @type {Map<string, any[]>} Chats that aren't open, and their replies */
         const elsewhere = new Map();
         let next = Infinity;
         for (const job of lost.sort((a, b) => a.createdAt - b.createdAt)) {
@@ -32,35 +46,61 @@ export async function checkRecovery() {
             } else if (job.status >= 400) {
                 seen.add(job.id);
                 forget(job);
-            } else if (job.info.chatId !== chatId) {
-                elsewhere.set(job.info.chatId, job.info.name);
-            } else if (!context.isGenerating?.()) {
+                sayLost(job);
+            } else if (!job.info.chatId && job.received) {
+                // The lost page had shown it, and there is no telling where
                 seen.add(job.id);
-                await offer(job);
+                forget(job);
+            } else if (job.info.chatId && !isHere(job)) {
+                // One that was shown is most likely in the chat. Opening it will tell
+                if (!job.received) elsewhere.set(job.info.chatId, [...elsewhere.get(job.info.chatId) ?? [], job]);
+            } else if (context.isGenerating?.()) {
+                next = Math.min(next, 5000);
+            } else {
+                seen.add(job.id);
+                await offer(job, { canInsert: !!job.info.chatId });
             }
         }
         clearTimeout(timer);
         if (next < Infinity) timer = setTimeout(checkRecovery, next + 200);
-        // Said once per chat; opening it offers the reply
-        const names = [...elsewhere].filter(([id]) => !seen.has(id)).map(([id, name]) => (seen.add(id), escape(name)));
-        if (names.length) {
-            toastr.info(`받아둔 답장이 있어요: ${[...new Set(names)].join(', ')}. 그 채팅을 열면 넣을 수 있어요.`, TITLE, { timeOut: 10000 });
+        // Said once per chat; opening it offers the reply. The chat may also have been deleted
+        const jobs = [...elsewhere].filter(([id]) => !seen.has(id)).flatMap(([id, list]) => (seen.add(id), list));
+        if (jobs.length) {
+            const names = [...new Set(jobs.map(job => job.info.name || '/gen'))].join(', ');
+            toastr.info(`받아둔 답장이 있어요: ${names}. 그 채팅을 열면 넣을 수 있어요. 내용만 보려면 여기를 누르세요.`, TITLE, {
+                timeOut: 10000,
+                escapeHtml: true,
+                onclick: async () => {
+                    try {
+                        for (const job of jobs.filter(x => !seen.has(x.id))) await offer(job, { canInsert: false, isAway: true });
+                    } catch (error) {
+                        console.warn('[bg-keeper] A reply could not be shown', error);
+                    }
+                },
+            });
         }
     } catch (error) {
         console.warn('[bg-keeper] Looking for finished replies failed', error);
     } finally {
         busy = false;
+        if (again) checkRecovery();
     }
 }
 
 const escape = (text) => SillyTavern.libs.lodash.escape(String(text ?? ''));
+const nameOf = ({ kind, info }) => (kind === 'command' ? '/gen 결과를' : `${info.name}의 답장을`);
+function sayLost(job) {
+    if (!job.received) toastr.warning(`이전 화면에서 보낸 ${nameOf(job)} 받지 못했어요.`, TITLE, { timeOut: 8000, escapeHtml: true });
+}
+
 const forget = (job) => post(`${BASE}/forget`, { ids: [job.id] }).catch(() => { });
 
 function showRunning(job) {
     seen.add(job.id);
     const minutes = Math.floor((Date.now() - job.createdAt) / 60000);
-    toastr.info(`이전 화면에서 보낸 ${escape(job.info.name)}의 답장을 아직 받는 중이에요 (${minutes}분째). 중지하려면 여기를 누르세요.`, TITLE, {
+    toastr.info(`이전 화면에서 보낸 ${nameOf(job)} 아직 받는 중이에요 (${minutes}분째). 중지하려면 여기를 누르세요.`, TITLE, {
         timeOut: 15000,
+        escapeHtml: true,
         onclick: async () => {
             await post(`${BASE}/cancel`, { ids: [job.id] });
             toastr.success('중지했어요.', TITLE);
@@ -81,42 +121,75 @@ function showRunning(job) {
     }, 10000);
 }
 
-async function offer(job) {
+/** @param {{ canInsert: boolean, isAway?: boolean }} options If its chat isn't known, or isn't open, it can only be copied */
+async function offer(job, { canInsert, isAway = false }) {
     const response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=0`, { headers: jsonHeaders(), cache: 'no-store' });
     if (!response.headers.has('x-bgk-job')) return;
     const reply = await parse(job, await response.text());
-    if (!reply.text && !reply.images.length) return forget(job);
+    if (!reply.text && !reply.images.length) {
+        sayLost(job);
+        return forget(job);
+    }
     const context = SillyTavern.getContext();
+    const isCommand = job.kind === 'command';
     // The page was closed right after saving it
-    if (reply.text && context.chat.slice(-3).some(message => !message.is_user && message.mes.trim().endsWith(reply.text))) return forget(job);
+    if (canInsert && !isCommand && isInChat(context.chat, job.info, reply.text)) return forget(job);
+    // In a group, some commands belong to nobody
+    canInsert &&= !!job.info.name;
 
-    const partial = job.error ? '<p>받는 도중에 끊겨서 여기까지만 있어요.</p>' : '';
-    const images = reply.images.length ? `<p>이미지 ${reply.images.length}장 포함</p>` : '';
+    const { AFFIRMATIVE, NEGATIVE } = context.POPUP_RESULT;
+    const COPY = canInsert ? 3 : AFFIRMATIVE;
+    const notes = [
+        isCommand && '뒤에 이어지던 명령은 화면이 닫힐 때 멈췄고, 결과만 남아 있어요.',
+        job.error && '받는 도중에 끊겨서 여기까지만 있어요.',
+        reply.images.length && `이미지 ${reply.images.length}장 포함${canInsert ? '' : ' (채팅에 넣을 때만 볼 수 있어요)'}`,
+    ].filter(Boolean).map(note => `<p>${note}</p>`).join('');
     const choice = await context.callGenericPopup(
-        `<h3>받아둔 답장이 있어요</h3><p>${escape(job.info.name)} · ${escape(new Date(job.finishedAt).toLocaleTimeString())}</p>${partial}${images}<div class="bgk-recovered">${escape(reply.text)}</div>`,
+        `<h3>받아둔 ${isCommand ? '/gen 결과가' : '답장이'} 있어요</h3><p>${[job.info.name, new Date(job.finishedAt).toLocaleString()].filter(Boolean).map(escape).join(' · ')}</p>${notes}<div class="bgk-recovered">${escape(reply.text)}</div>`,
         context.POPUP_TYPE.CONFIRM, '',
-        { okButton: '채팅에 넣기', cancelButton: '버리기', customButtons: [{ text: '나중에', result: 2 }], wide: true, allowVerticalScrolling: true },
+        {
+            okButton: canInsert ? '채팅에 넣기' : '복사', cancelButton: '버리기',
+            customButtons: [...(canInsert && isCommand ? [{ text: '복사', result: COPY }] : []), { text: '나중에', result: 2 }],
+            wide: true, allowVerticalScrolling: true,
+        },
     );
-    if (choice === context.POPUP_RESULT.AFFIRMATIVE) {
-        if (context.getCurrentChatId() !== job.info.chatId) {
+    if (choice === COPY) {
+        if (!copy(reply.text)) {
             seen.delete(job.id);
+            toastr.error('복사하지 못했어요. 채팅을 다시 열면 또 물어볼게요.', TITLE);
             return;
         }
-        await insert(job.info, reply);
-    } else if (choice !== context.POPUP_RESULT.NEGATIVE) {
+        toastr.success('복사했어요.', TITLE);
+        // It can still be put into its chat
+        if (isAway) return;
+    } else if (choice === AFFIRMATIVE) {
+        // The answer took a while. Another chat may be open, or another reply on its way into this one
+        const { getCurrentChatId, isGenerating } = SillyTavern.getContext();
+        const outcome = getCurrentChatId() !== job.info.chatId || isGenerating() ? 'gone' : await insert(job.info, reply);
+        // It is on the screen, and will be saved with the next message. The server keeps it, in case that never happens
+        if (outcome === 'unsaved') return;
+        if (outcome === 'gone') {
+            seen.delete(job.id);
+            setTimeout(checkRecovery, 5000);
+            return;
+        }
+    } else if (choice !== NEGATIVE) {
         return;
     }
+    seen.add(job.id);
     await forget(job);
 }
 
-/** @returns {Promise<{ text: string, reasoning: string, images: string[] }>} */
+/** @returns {Promise<{ text: string, continuation: string, reasoning: string, images: string[] }>} `continuation` begins as it was sent */
 async function parse(job, raw) {
     const { path, source } = job.info;
     const isChat = path.includes('chat-completions');
     const reply = { reasoning: '', images: [], signature: '', toolSignatures: {} };
     let text = '';
     if (/^\s*[{[]/.test(raw)) {
-        const data = JSON.parse(raw);
+        let data;
+        // Cut off
+        try { data = JSON.parse(raw); } catch { return { text: '', continuation: '', reasoning: '', images: [] }; }
         const api = isChat ? 'openai' : path.includes('text-completions') ? 'textgenerationwebui' : path.includes('novelai') ? 'novel' : path.includes('horde') ? 'koboldhorde' : 'kobold';
         const parts = data.responseContent?.parts ?? [];
         text = SillyTavern.getContext().extractMessageFromData(data, api) ?? '';
@@ -141,12 +214,36 @@ async function parse(job, raw) {
             if (typeof piece === 'string') text += piece;
         }
     }
-    return { text: String(text).trim(), reasoning: String(reply.reasoning ?? ''), images: reply.images };
+    return { text: String(text).trim(), continuation: String(text).trimEnd(), reasoning: String(reply.reasoning ?? ''), images: reply.images };
 }
 
-async function insert(info, { text, reasoning, images }) {
+const squeeze = (text) => String(text ?? '').replace(/[\s*"“”…_.]+/g, '');
+
+/**
+ * Looks at everything since the request, because others may have answered after it. An earlier version of the same reply
+ * is there as well, and may share a header or a status line with it, so the whole text counts.
+ */
+function isInChat(chat, info, text) {
+    const whole = squeeze(text);
+    if (!whole) return false;
+    const fits = (candidate) => {
+        const other = squeeze(candidate);
+        // Short answers like "yes" are the end of many
+        return whole.length < 30 ? other === whole : other.endsWith(whole);
+    };
+    return chat.slice(Math.max(0, info.chatLength - 1)).some(message => !message.is_user && [message.mes, ...(message.swipes ?? [])].some(fits));
+}
+
+/** Whether this is what the lost page had written of the reply until then. */
+const isBeginning = (part, text) => squeeze(text).startsWith(squeeze(part));
+
+/** What belongs to one version of a message only. SillyTavern removes the same before it asks for another one. */
+const OF_VERSION = ['memory', 'display_text', 'reasoning_display_text', 'media', 'inline_image', 'files', 'fileLength', 'generationType', 'negative', 'title', 'append_title', 'swipe_tool_calls'];
+
+/** @returns {Promise<'saved'|'unsaved'|'gone'>} 'gone': another chat was opened before it was saved */
+async function insert(info, { text, continuation, reasoning, images }) {
     const context = SillyTavern.getContext();
-    const { chat, eventSource, eventTypes } = context;
+    const { chat } = context;
     const last = chat.at(-1);
     const lastIsReply = !!last && !last.is_user && !last.is_system;
 
@@ -154,37 +251,102 @@ async function insert(info, { text, reasoning, images }) {
         const input = /** @type {HTMLTextAreaElement} */ (document.getElementById('send_textarea'));
         input.value = text;
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        return;
+        return 'saved';
     }
 
+    const { setSendButtonState, syncMesToSwipe } = await import('/script.js');
     const save = (type, getMessage) => context.saveReply({ type, getMessage, reasoning, imageUrls: images });
-    if (info.type === 'continue' && lastIsReply && chat.length === info.chatLength) {
-        await save('appendFinal', String(last.mes).slice(0, info.lastLength) + text);
-    } else if (info.type === 'swipe' && lastIsReply && chat.length === info.chatLength) {
+    const addVersion = async (index, words = text) => {
         last.swipes ??= [last.mes];
         last.swipe_info ??= [];
-        // The slot this reply was made for, or a new one if others were added since
-        last.swipe_id = info.swipeId >= last.swipes.length - 1 ? Math.min(info.swipeId, last.swipes.length) : last.swipes.length;
-        await save('swipe', text);
-    } else if (lastIsReply && chat.length === info.chatLength + 1) {
-        // What the lost page had written so far
-        if (last.extra) last.extra.reasoning = '';
-        await save('appendFinal', text);
-    } else if (context.groupId) {
-        // saveReply writes in the name of the member who spoke last, which nobody has in a chat that was just opened
-        const message = {
-            name: info.name, is_user: false, is_system: false, send_date: new Date().toISOString(), mes: text,
-            extra: { reasoning }, swipes: [text], swipe_id: 0, original_avatar: info.avatar,
-            force_avatar: info.avatar ? context.getThumbnailUrl('avatar', info.avatar) : undefined,
-        };
-        message.swipe_info = [{ send_date: message.send_date, extra: structuredClone(message.extra) }];
-        chat.push(message);
-        await eventSource.emit(eventTypes.MESSAGE_RECEIVED, chat.length - 1, 'normal');
-        context.addOneMessage(message);
-        await eventSource.emit(eventTypes.CHARACTER_MESSAGE_RENDERED, chat.length - 1, 'normal');
-    } else {
-        await save('normal', text);
+        last.swipe_id ??= 0;
+        // Changes to the version that is shown aren't in the list of versions yet
+        last.swipe_info[last.swipe_id] ??= {};
+        if (last.swipe_id !== index) syncMesToSwipe(chat.length - 1);
+        last.swipe_id = index;
+        for (const key of OF_VERSION) delete last.extra?.[key];
+        await save('swipe', words);
+    };
+    const count = last?.swipes?.length ?? 1;
+    // As during any other reply: nobody can open another chat until everything is done
+    const before = comingReplies();
+    setSendButtonState(true);
+    try {
+        await asSpeaker(info, { text, reasoning }, async () => {
+            if (info.type === 'continue' && lastIsReply && chat.length === info.chatLength) {
+                const isShown = info.swipeId === (last.swipe_id ?? 0);
+                const begun = String(isShown ? last.mes : last.swipes?.[info.swipeId] ?? last.mes);
+                const words = begun.slice(0, info.lastLength) + continuation;
+                // Continued once more since, or another version is shown
+                if (isShown && isBeginning(begun.slice(info.lastLength), text)) await save('appendFinal', words);
+                else await addVersion(count, words);
+            } else if (info.type === 'swipe' && lastIsReply && chat.length === info.chatLength) {
+                // The slot this reply was made for, if it was begun and is not another reply. Otherwise a new one
+                const isBegun = info.swipeId === count - 1 && isBeginning(last.swipes?.[info.swipeId] ?? last.mes, text);
+                await addVersion(isBegun ? info.swipeId : count);
+            } else if (info.type !== 'command' && lastIsReply && chat.length === info.chatLength + 1 && last.name === info.name && isBeginning(last.mes, text)) {
+                if (last.extra) last.extra.reasoning = '';
+                await save('appendFinal', text);
+            } else if (info.type === 'regenerate' && lastIsReply && chat.length === info.chatLength + 1) {
+                // The reply that was to be replaced is still in the file. It becomes an earlier version
+                await addVersion(count);
+            } else {
+                await save('normal', text);
+            }
+        });
+        for (let tries = 0; tries < 3; tries++) {
+            if (SillyTavern.getContext().getCurrentChatId() !== info.chatId) return 'gone';
+            const start = Date.now();
+            await context.saveChat();
+            // SillyTavern leaves it out if another save is taking long
+            if (wasSaved(info.chatId, start)) return 'saved';
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        return 'unsaved';
+    } finally {
+        // Unless a listener has let the user go on, and the state belongs to a new reply
+        if (comingReplies().every(job => before.includes(job))) setSendButtonState(false);
+        context.swipe?.refresh?.();
     }
-    await context.saveChat();
-    context.swipe?.refresh?.();
+}
+
+/**
+ * SillyTavern writes in the name of the selected character. In a group nobody is selected between two replies, so the
+ * member who was asked is, for as long as it takes.
+ */
+async function asSpeaker(info, { text, reasoning }, write) {
+    const { groupId, characters, characterId, name2, chat, addOneMessage } = SillyTavern.getContext();
+    if (!groupId) return write();
+    const { setCharacterId, setCharacterName } = await import('/script.js');
+    const member = characters.findIndex(x => x.avatar === info.avatar);
+    if (member < 0) {
+        // Deleted since. Better the plain text than nothing
+        const message = { name: info.name, is_user: false, is_system: false, send_date: new Date().toISOString(), mes: text, extra: { reasoning } };
+        chat.push(message);
+        return addOneMessage(message);
+    }
+    setCharacterId(member);
+    setCharacterName(info.name);
+    try {
+        await write();
+    } finally {
+        // As it was: the card of a member may be open. Unless somebody else has been selected meanwhile
+        const now = SillyTavern.getContext();
+        if (now.groupId === groupId && String(now.characterId) === String(member)) {
+            setCharacterId(characterId);
+            setCharacterName(name2);
+        }
+    }
+}
+
+/** Works on http addresses too, where the clipboard interface is missing. */
+function copy(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(area);
+    area.select();
+    const done = document.execCommand('copy');
+    area.remove();
+    return done;
 }
