@@ -9,7 +9,7 @@ const PROTOCOL = 1;
  * The server plugin that is needed for everything to work. Older ones with the same protocol work as they always did,
  * so the user is only asked to update. To be raised when something in server/ has changed, not with every version.
  */
-export const NEEDED_SERVER = '1.2.0';
+export const NEEDED_SERVER = '1.3.0';
 
 export { originalFetch };
 
@@ -48,6 +48,15 @@ export const state = {
     onChange: () => { },
 };
 
+/** What refusals usually say, one per line */
+export const REFUSALS = [
+    '도와드릴 수 없', '도와드리기 어렵', '도움을 드릴 수 없', '응할 수 없', '답변드릴 수 없', '답변할 수 없', '제공할 수 없', '제공해 드릴 수 없',
+    '생성할 수 없', '작성할 수 없', '작성해 드릴 수 없', '이어갈 수 없', '부적절한 콘텐츠', '콘텐츠 정책', '정책에 위배', '가이드라인에 위배',
+    'i can\'t help', 'i cannot help', 'i can\'t assist', 'i cannot assist', 'i\'m unable to', 'i am unable to', 'i can\'t continue', 'i cannot continue',
+    'i can\'t create', 'i cannot create', 'i can\'t write', 'i cannot write', 'i can\'t provide', 'i cannot provide', 'i can\'t generate', 'i cannot generate',
+    'i\'m not able to', 'content policy', 'content policies', 'against my guidelines', 'violates',
+].join('\n');
+
 const DEFAULTS = Object.freeze({
     enabled: true,
     external: true,
@@ -55,7 +64,7 @@ const DEFAULTS = Object.freeze({
     orphanMinutes: 30,
     keepAwake: false,
     /** Ask again when a reply comes back empty */
-    retry: { enabled: false, max: 2, extensions: false },
+    retry: { enabled: false, max: 2, extensions: false, refusals: false, phrases: REFUSALS, limit: 300 },
     backGuard: true,
     retrySaves: true,
     notify: {
@@ -67,6 +76,8 @@ const DEFAULTS = Object.freeze({
         images: false,
         /** Results of the commands /gen and /genraw */
         commands: true,
+        /** An empty or refused reply is asked for again */
+        retries: true,
         /** Answers that other extensions asked an AI for */
         extensions: false,
         /** Folder of the extension -> its name, and whether its answers are announced */

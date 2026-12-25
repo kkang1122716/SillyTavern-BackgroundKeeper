@@ -98,7 +98,18 @@ class Job extends EventEmitter {
         /** How often an empty reply may be asked for again, and how often it was */
         this.maxRetries = !target.external && TEXT_PATHS.test(target.url.pathname) ? Math.min(5, Math.max(0, Math.floor(Number(meta.retries)) || 0)) : 0;
         this.retries = 0;
+        this.retryEmpty = meta.retryEmpty !== false;
+        /** What counts as a refusal, which is asked for again as well. Null: nothing */
+        this.refusals = meta.refusals ? {
+            phrases: (Array.isArray(meta.refusals.phrases) ? meta.refusals.phrases : []).filter(x => typeof x === 'string').slice(0, 100).map(x => x.slice(0, 200)),
+            limit: Math.min(2000, Math.max(50, Number(meta.refusals.limit) || 300)),
+        } : null;
+        /** @type {''|'empty'|'refused'} Why it was asked for again the last time */
+        this.reason = '';
         this.empty = false;
+        this.refused = false;
+        /** Holds back the beginning of a reply @type {Trial|null} */
+        this.trial = null;
         this.createdAt = Date.now();
         this.finishedAt = 0;
         this.status = 0;
@@ -188,6 +199,28 @@ class Job extends EventEmitter {
         trim();
     }
 
+    /** It is asked for once more. Pages that wait are told, and if none is awake, the phone is. */
+    retry(reason) {
+        this.retries++;
+        this.reason = reason;
+        this.request = null;
+        this.trial = null;
+        console.log(`[bg-keeper] ${reason === 'empty' ? 'Empty reply' : 'Refusal'}, asking again (${this.retries}/${this.maxRetries})`);
+        this.emit('retry');
+        const { retries } = this;
+        if (this.notify?.retryBody) setTimeout(() => {
+            if (this.done || this.viewers > 0 || this.retries !== retries || !push.has(this.user, this.notify.device)) return;
+            const { device, title, retryBody, icon, tag } = this.notify;
+            push.send(this.user, device, {
+                title: String(title).replaceAll('{{preview}}', '').replaceAll('{{time}}', '').trim().slice(0, 100) || 'SillyTavern',
+                body: String(retryBody?.[reason] ?? '').replace('{{count}}', `${retries}/${this.maxRetries}`).slice(0, 400),
+                icon: iconUrl(icon), tag: String(tag ?? '').slice(0, 100),
+                // Without a sound: what matters is still to come
+                mode: 'popup',
+            }).catch(() => { });
+        }, PUSH_DELAY).unref?.();
+    }
+
     announce() {
         if (!this.notify || this.cancelled || this.announced) return;
         this.announced = true;
@@ -241,9 +274,9 @@ class Job extends EventEmitter {
 
     /** Everything that is needed after a restart. The request itself, with its headers and keys, is never written. */
     describe() {
-        const { id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, received, pushed, announced, interrupted, cancelled } = this;
+        const { id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, refused, reason, received, pushed, announced, interrupted, cancelled } = this;
         return {
-            id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, received, pushed, announced, interrupted, cancelled,
+            id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, refused, reason, received, pushed, announced, interrupted, cancelled,
             url: this.target.external ? this.target.url.origin + this.target.url.pathname : this.target.url.pathname,
             result: notify ? this.outcome() : null,
         };
@@ -255,7 +288,7 @@ class Job extends EventEmitter {
         if (!target || !ID.test(description.id)) return null;
         const job = new Job(description.id, String(description.user), target, description);
         clearTimeout(job.orphanTimer);
-        for (const key of ['createdAt', 'finishedAt', 'status', 'statusMessage', 'headers', 'size', 'error', 'retries', 'empty', 'received', 'pushed', 'announced', 'interrupted', 'cancelled', 'result']) job[key] = description[key];
+        for (const key of ['createdAt', 'finishedAt', 'status', 'statusMessage', 'headers', 'size', 'error', 'retries', 'empty', 'refused', 'reason', 'received', 'pushed', 'announced', 'interrupted', 'cancelled', 'result']) job[key] = description[key];
         job.done = true;
         job.shelved = start;
         return job;
@@ -300,7 +333,9 @@ class Job extends EventEmitter {
         if (single && [...jobs.values()].some(x => x !== this && x.page === this.page && x.notify?.tag === tag && (!x.done || x.finishedAt > this.finishedAt || (x.finishedAt === this.finishedAt && x.id > this.id)))) return;
         if (!push.has(this.user, device)) return;
         const { text, failure } = this.outcome();
-        if (failure && !errors) return;
+        // Whoever was told that it is asked for again has to hear how that ended
+        const isQuiet = !!failure && !errors;
+        if (isQuiet && !(this.retries && this.notify.retryBody)) return;
         const time = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', timeZone: this.notify.timeZone || undefined });
         const fill = (template, limit) => String(template ?? '')
             .replaceAll('{{preview}}', () => failure || text)
@@ -312,7 +347,7 @@ class Job extends EventEmitter {
             body: fill(failure ? errorBody : body, 400),
             icon: iconUrl(icon),
             tag: String(tag ?? '').slice(0, 100),
-            mode,
+            mode: isQuiet ? 'popup' : mode,
         });
         if (!result.ok) {
             this.pushed = false;
@@ -358,11 +393,11 @@ class Trial {
     constructor(job, again) {
         this.job = job;
         this.again = again;
-        this.detector = new ReplyDetector();
+        this.detector = new ReplyDetector(job.refusals);
         this.head = (...head) => {
             this.saved = head;
-            // Errors are passed on as they are
-            if (head[0] !== 200) this.release();
+            // Errors are passed on as they are. Only some filters report themselves as one
+            if (head[0] !== 200 && !job.refusals) this.release();
         };
         this.chunks = [];
         this.released = false;
@@ -387,15 +422,16 @@ class Trial {
         if (this.ended) return;
         this.ended = true;
         const { job } = this;
-        const empty = !this.released && !error && !!this.saved && this.detector.end();
-        if (empty && !job.done && job.retries < job.maxRetries) {
-            job.retries++;
-            console.log(`[bg-keeper] Empty reply, asking again (${job.retries}/${job.maxRetries})`);
-            job.request = null;
+        const verdict = this.released || error || !this.saved ? '' : this.detector.end();
+        const empty = verdict === 'empty' && this.saved[0] === 200;
+        const refused = verdict === 'refused';
+        if (((empty && job.retryEmpty) || refused) && !job.done && job.retries < job.maxRetries) {
+            job.retry(verdict);
             setTimeout(() => { if (!job.done) this.again(); }, RETRY_DELAY).unref?.();
             return;
         }
         job.empty = empty;
+        job.refused = refused;
         this.release();
         job.finish(error);
     }
@@ -413,6 +449,7 @@ function run(job, req, body, clientHeaders) {
 
     const receive = (request, onConnectionError) => {
         const sink = job.maxRetries ? new Trial(job, send) : job;
+        if (sink instanceof Trial) job.trial = sink;
         job.request = request;
         request.on('response', (response) => {
             sink.head(response.statusCode ?? 502, response.statusMessage, response.headers);
@@ -506,6 +543,7 @@ function attach(job, offset, res, hold = false) {
         clearTimeout(waiting);
         clearInterval(holding);
         job.off('head', begin);
+        job.off('retry', askBack);
         job.off('data', write);
         job.off('end', end);
         job.watch(-1);
@@ -546,16 +584,20 @@ function attach(job, offset, res, hold = false) {
         job.on('end', end);
     };
 
+    /** Nothing yet. The page asks again at once, and hears what has happened meanwhile. */
+    const askBack = () => {
+        if (closed) return;
+        res.set({ 'X-BGK-Pending': '1', 'X-BGK-Retries': `${job.retries}/${job.maxRetries}`, 'X-BGK-Reason': job.reason, 'Cache-Control': 'no-store' }).status(202).end();
+        leave();
+    };
+
     job.watch(1);
     // Leaving only stops the relay. The job goes on.
     res.on('close', leave);
     if (job.status) return begin();
     job.once('head', begin);
-    waiting = setTimeout(() => {
-        if (closed) return;
-        res.set({ 'X-BGK-Pending': '1', 'Cache-Control': 'no-store' }).status(202).end();
-        leave();
-    }, HEAD_WAIT);
+    job.once('retry', askBack);
+    waiting = setTimeout(askBack, HEAD_WAIT);
 }
 
 const missing = (res) => res.set('X-BGK-Missing', '1').status(404).json({ error: 'job not found' });
@@ -696,7 +738,7 @@ async function init(router) {
         if (!job.done || !(Number(req.body?.bytes) >= job.size)) return res.json({ complete: false });
         job.received = true;
         const { text, failure } = job.notify ? job.outcome() : { text: '', failure: '' };
-        res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure, retries: job.retries, empty: job.empty, interrupted: job.interrupted });
+        res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure, retries: job.retries, empty: job.empty, refused: job.refused, reason: job.reason, interrupted: job.interrupted });
         // Chat replies stay until the chat is saved, in case the page dies before that
         if (job.kind === 'chat') {
             job.updateShelf();
@@ -755,6 +797,7 @@ async function exit() {
     for (const job of jobs.values()) {
         // What has arrived so far is kept as well
         const { request } = job;
+        if (job.trial?.chunks.length) job.trial.release();
         job.interrupted = !job.done;
         job.finish('SillyTavern 서버가 꺼져서 답장이 중간에 끊겼어요');
         job.shelveNow();

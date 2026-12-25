@@ -281,3 +281,12 @@
     user-select: all;
     overflow-wrap: anywhere;
 }
+
+.bgk-phrases {
+    display: block;
+}
+
+.bgk-phrases textarea {
+    width: 100%;
+    margin-top: 4px;
+}

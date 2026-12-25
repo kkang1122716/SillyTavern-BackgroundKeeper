@@ -3,7 +3,7 @@
  * To the caller it looks like one ordinary fetch.
  */
 import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } from './core.js';
-import { awakeWhile, describeNotification, notifyDone } from './notify.js';
+import { awakeWhile, describeNotification, notifyDone, notifyRetry } from './notify.js';
 import { getSave, save, wasSaved, watchSave } from './saves.js';
 import { COMMAND, getSource, whoAsks } from './sources.js';
 
@@ -36,6 +36,7 @@ export const isStopping = (id) => stopping.has(id);
  * @property {(() => void)|null} wake Ends the current waiting time
  * @property {boolean} stopped Ended with "stop everything"
  * @property {string} [boot] The server it was sent to
+ * @property {number} [retries] How often it was asked for again, as far as the user knows
  * @property {any} [info] Where the reply belongs
  * @property {number} [arrivedAt] From when on a saved chat can contain the reply
  */
@@ -90,6 +91,29 @@ function classify(url, body, asking) {
     if (type && type !== 'quiet') return { kind: 'chat', type };
     if (asking === COMMAND) return { kind: 'command', type: 'command' };
     return { kind: type ? 'quiet' : 'other' };
+}
+
+/** What the server should ask for again. */
+function describeRetries(kind) {
+    const { retry } = getSettings();
+    if (kind !== 'chat' && !retry.extensions) return { retries: 0 };
+    // Older servers would ask again for empty ones instead
+    const refusals = retry.refusals && !state.outdated;
+    return {
+        retries: retry.enabled || refusals ? retry.max : 0,
+        retryEmpty: retry.enabled,
+        // In what extensions ask for, a translation for example, the words prove nothing. The provider's own report does
+        refusals: refusals ? { phrases: kind === 'chat' || kind === 'command' ? retry.phrases.split('\n') : [], limit: retry.limit } : null,
+    };
+}
+
+/** The server says with every "not yet" how often it had to ask again. */
+function noteRetry(job, headers) {
+    const [count, max] = (headers.get('x-bgk-retries') ?? '').split('/').map(Number);
+    if (!(count > (job.retries ?? 0))) return;
+    if (job.kind !== 'chat' && job.kind !== 'command') return;
+    // Otherwise it is said at the end
+    if (notifyRetry(job.notify, { count, max, reason: headers.get('x-bgk-reason') })) job.retries = count;
 }
 
 /** Where a reply belongs, in case this page doesn't live to see it. */
@@ -193,7 +217,7 @@ async function keptFetch(input, init, url) {
         info: job.info,
         notify: job.notify,
         orphanMinutes: settings.orphanMinutes,
-        retries: settings.retry.enabled && (kind === 'chat' || settings.retry.extensions) ? settings.retry.max : 0,
+        ...describeRetries(kind),
     }));
     const length = new DataView(new ArrayBuffer(4));
     length.setUint32(0, meta.byteLength);
@@ -271,6 +295,7 @@ async function connect(job, payload, signal) {
             if (headers.has('x-bgk-pending')) {
                 job.accepted = true;
                 tries = 0;
+                noteRetry(job, headers);
                 continue;
             }
             if (headers.has('x-bgk-missing')) {
@@ -391,7 +416,11 @@ async function confirm(job) {
     if (!response.ok) throw new TypeError(`HTTP ${response.status}`);
     const result = await response.json();
     if (result.complete) {
-        if (result.retries) toastr.info(`빈 답장이 와서 ${result.retries}번 다시 요청했어요.${result.empty ? ' 그래도 비어 있어요.' : ''}`, '답장 배달부');
+        if (result.retries && (result.empty || result.refused)) {
+            toastr.warning(`${result.retries}번 다시 요청했지만 그래도 ${result.empty ? '비어 있어요' : '검열된 답장이 왔어요'}.`, '답장 배달부', { timeOut: 8000 });
+        } else if (result.retries > (job.retries ?? 0)) {
+            toastr.info(`${result.reason === 'refused' ? '검열된' : '빈'} 답장이 와서 ${result.retries}번 다시 요청했어요.`, '답장 배달부');
+        }
         if (result.interrupted && (job.kind === 'chat' || job.kind === 'command')) toastr.warning('SillyTavern 서버가 꺼졌다 켜져서 답장이 중간에 끊겼어요.', '답장 배달부', { timeOut: 10000 });
         if (job.notify && !result.pushed) notifyDone(job.notify, result, () => [...active].some(x => x !== job && x.notify?.tag === job.notify.tag));
         if (job.kind === 'chat') forgetWhenSaved(job);

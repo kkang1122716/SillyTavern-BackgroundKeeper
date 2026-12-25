@@ -1,6 +1,6 @@
 /** Settings panel. */
 import { disarm } from './backguard.js';
-import { NEEDED_SERVER, getSettings, post, saveSettings, state } from './core.js';
+import { NEEDED_SERVER, REFUSALS, getSettings, post, saveSettings, state } from './core.js';
 import { cancelAll } from './keeper.js';
 import { askPermission, awakeWhile, permissionState, PICTURES, pictureUrl, playSound, testPopup, testPush } from './notify.js';
 
@@ -50,6 +50,7 @@ const HTML = `
                 ${check('notify.errors', '오류가 났을 때')}
                 ${check('notify.images', '이미지·영상이 완성됐을 때')}
                 ${check('notify.commands', '/gen 명령의 결과가 왔을 때')}
+                <div data-bgk-when="retry.enabled|retry.refusals">${check('notify.retries', '빈 답장·검열로 다시 요청할 때')}</div>
                 ${check('notify.extensions', '다른 확장이 요청한 답변이 왔을 때')}
                 <div class="bgk-sources" data-bgk-when="notify.extensions">
                     <div data-bgk-sources></div>
@@ -99,10 +100,17 @@ const HTML = `
             ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
             ${check('retrySaves', '저장에 실패하면 자동으로 다시 저장')}
             ${check('retry.enabled', '빈 답장이 오면 자동으로 다시 요청')}
-            <div data-bgk-when="retry.enabled">
+            ${check('retry.refusals', '검열·거절 답장이 오면 자동으로 다시 요청')}
+            <div data-bgk-when="retry.enabled|retry.refusals">
                 ${number('retry.max', '최대 몇 번 더 (1~5)', 1, 5)}
                 ${check('retry.extensions', '다른 확장의 요청에도 적용')}
-                ${hint('다시 요청할 때마다 요금이 더 나갈 수 있어요. 오류가 난 요청은 다시 보내지 않아요. 켜면 생각(추론) 과정은 본문이 시작될 때 한꺼번에 나와요.')}
+                ${hint('다시 요청할 때마다 요금이 더 나갈 수 있어요. 켜면 생각(추론) 과정은 본문이 시작될 때 한꺼번에 나와요.')}
+            </div>
+            <div data-bgk-when="retry.refusals">
+                <label class="bgk-phrases"><span>검열로 볼 문구 (한 줄에 하나)</span><textarea class="text_pole" rows="6" maxlength="5000" data-bgk="retry.phrases"></textarea></label>
+                ${button('phrases', 'fa-rotate-left', '기본 문구로 되돌리기')}
+                ${number('retry.limit', '이보다 긴 답장은 검열로 안 봄 (글자)', 50, 2000)}
+                ${hint('AI 회사가 "필터로 막았다"고 알려준 답장과, 위 문구가 들어 있는 짧은 답장을 검열로 봐요. 확인하느라 이 글자 수만큼은 모아뒀다가 한꺼번에 보여줘요. 캐릭터가 짧은 대사로 같은 말을 하면 잘못 알아볼 수 있으니, 그럴 땐 문구를 지우세요. 같은 요청을 그대로 다시 보내는 것뿐이라 계속 막힐 수도 있고, 막히는 요청을 너무 많이 보내면 AI 회사가 계정을 제한할 수도 있어요. 스트리밍을 끄고 Claude를 쓰면 막힌 답장이 빈 답장으로 올 수 있으니, 빈 답장 재요청도 함께 켜세요.')}
             </div>
         </section>
     </div>
@@ -159,10 +167,10 @@ export function initSettings() {
     root.innerHTML = HTML;
     (document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings'))?.append(root);
 
-    const matches = (rule) => {
-        const [path, expected] = rule.split('=');
+    const matches = (rule) => rule.split('|').some((part) => {
+        const [path, expected] = part.split('=');
         return expected === undefined ? !!read(path) : read(path) === expected;
-    };
+    });
     const setStatus = (name, [kind, text]) => {
         const element = root.querySelector(`[data-bgk-status="${name}"]`);
         element.textContent = text;
@@ -242,6 +250,11 @@ export function initSettings() {
 
     const actions = {
         update: showServerUpdate,
+        phrases: () => {
+            const area = root.querySelector('[data-bgk="retry.phrases"]');
+            area.value = REFUSALS;
+            area.dispatchEvent(new Event('input'));
+        },
         stop: async () => {
             const stopped = await cancelAll();
             toastr.info(stopped ? `진행 중이던 요청 ${stopped}개를 중지했어요.` : '진행 중인 요청이 없어요.', TITLE);

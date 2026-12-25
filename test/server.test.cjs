@@ -47,7 +47,7 @@ test('only replies that are clearly empty count as empty', () => {
         // In small pieces, as they may arrive
         const bytes = Buffer.from(body);
         for (let i = 0; i < bytes.length; i += 7) detector.feed(bytes.subarray(i, i + 7));
-        return detector.end();
+        return detector.end() === 'empty';
     };
     const delta = (content, more) => ({ choices: [{ delta: { content, ...more } }] });
     for (const empty of [
@@ -230,4 +230,45 @@ test('the versions fit together', () => {
     const needed = /NEEDED_SERVER = '([\d.]+)'/.exec(read('client/core.js'))[1];
     const number = (text) => text.split('.').reduce((sum, part) => sum * 1000 + Number(part), 0);
     assert.ok(number(needed) <= number(version), `${needed} > ${version}`);
+});
+
+test('refusals are told from replies', () => {
+    const { ReplyDetector } = require('../server/empty.cjs');
+    const refusals = { phrases: ["I can't help", '도와드릴 수 없'], limit: 100 };
+    const judge = (body, options = refusals) => {
+        const detector = new ReplyDetector(options);
+        const bytes = Buffer.from(body);
+        for (let i = 0; i < bytes.length; i += 9) detector.feed(bytes.subarray(i, i + 9));
+        return detector.end();
+    };
+    const sse = (...events) => events.map(x => `data: ${JSON.stringify(x)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const delta = (content, more) => ({ choices: [{ delta: { content }, ...more }] });
+    for (const refused of [
+        sse(delta('I’m sorry, but I **can’t** '), delta('help with that.')), sse(delta('I can’t  help with that.')), '{"choices":[{"message":{"content":"죄송하지만 도와드릴 수 없습니다."}}]}',
+        sse(delta('<think>they said I may</think>I can\'t help.')), sse(delta('그'), delta('', { finish_reason: 'content_filter' })), sse(delta(null), { choices: [{ delta: { refusal: 'No.' } }] }),
+        sse({ candidates: [{ finishReason: 'PROHIBITED_CONTENT' }] }), sse({ promptFeedback: { blockReason: 'OTHER' } }), sse({ type: 'message_delta', delta: { stop_reason: 'refusal' } }),
+        '{"error":{"message":"Vertex AI API returned no candidate\\nPrompt was blocked due to : PROHIBITED_CONTENT"}}', '{"error":{"message":"x","code":"content_policy_violation"}}',
+        '{"error":{"message":"Google AI Studio Candidate text empty"}}', '{"error":{"message":"Rejected by our safety system"}}',
+        JSON.stringify({ choices: [{ message: { content: '' } }], content: [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: 'I can\'t help.' }] }),
+    ]) assert.equal(judge(refused), 'refused', refused);
+    for (const fine of [
+        sse(delta('네, 알겠어요.'), delta('', { finish_reason: 'stop' })), sse(delta(`I can't help but smile. ${'x'.repeat(120)}`)), sse(delta('<think>I can\'t help</think>안녕')),
+        '{"error":{"message":"quota exceeded"}}', '{"error":{"message":"Blocked request to private IP address"}}', '<html>safety</html>', sse(delta(null, { delta: { tool_calls: [{ id: 'a' }] } })),
+        // Broken off by a filter, but too much to throw away
+        JSON.stringify({ choices: [{ message: { content: 'x'.repeat(300) }, finish_reason: 'content_filter' }] }),
+        sse({ candidates: [{ content: { parts: [{ text: 'x'.repeat(60) }] } }] }, { candidates: [{ content: { parts: [{ text: 'x'.repeat(60) }] }, finishReason: 'SAFETY' }] }),
+        JSON.stringify({ choices: [{ message: { content: '', tool_calls: [{ id: 'a' }] }, finish_reason: 'content_filter' }] }),
+        '{"error":{"code":400,"message":"GenerateContentRequest.safety_settings[4].category: element predicate failed","status":"INVALID_ARGUMENT"}}',
+        '{"error":{"message":"Unsupported parameter: \'safety_identifier\'"}}',
+    ]) assert.equal(judge(fine), '', fine);
+    // Claude without streaming, as SillyTavern passes it on
+    const claude = (...content) => JSON.stringify({ choices: [{ message: { content: content[0].text ?? '' } }], content });
+    for (const options of [refusals, null]) {
+        assert.equal(judge(claude({ type: 'thinking', thinking: 'hm' }, { type: 'text', text: '안녕' }), options), '');
+        assert.equal(judge(claude({ type: 'tool_use', name: 'x', input: {} }), options), '');
+        assert.equal(judge(claude({ type: 'thinking', thinking: 'hm' }), options), 'empty');
+    }
+    assert.equal(judge(sse(delta(''))), 'empty');
+    // Not asked for: as before
+    assert.equal(judge(sse(delta('I can\'t help.')), null), '');
 });

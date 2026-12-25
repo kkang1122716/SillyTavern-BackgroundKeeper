@@ -35,6 +35,11 @@ const CUTE_TEXT = {
     errorBody: '배달에 실패했어요: {{preview}}',
 };
 
+const RETRY_TEXT = {
+    empty: '빈 답장이 와서 다시 요청하고 있어요 ({{count}})',
+    refused: '검열된 답장이 와서 다시 요청하고 있어요 ({{count}})',
+};
+
 let turn = Math.floor(Math.random() * 4);
 
 function getIcon() {
@@ -64,6 +69,7 @@ export function describeNotification(kind, from = '') {
     const isCommand = kind === 'command';
     // Often JSON meant for the extension, so nothing of it is shown
     const isExtension = kind === 'other' || kind === 'quiet';
+    const chatId = String(SillyTavern.getContext().getCurrentChatId?.() ?? '');
     return {
         device: localStorage.getItem(DEVICE_KEY) ?? '',
         title: isCommand ? '/gen' : isExtension && from ? from : names(custom ? notify.title || texts.title : texts.title),
@@ -71,10 +77,12 @@ export function describeNotification(kind, from = '') {
         errorTitle: texts.errorTitle,
         errorBody: texts.errorBody,
         icon: getIcon(),
-        tag: isImage ? 'bg-keeper-image' : isCommand ? 'bg-keeper-command' : isExtension ? 'bg-keeper-extension' : 'bg-keeper-reply',
+        tag: isImage ? 'bg-keeper-image' : isCommand ? 'bg-keeper-command' : isExtension ? 'bg-keeper-extension' : `bg-keeper-reply:${chatId.slice(-60)}`,
         mode: notify.mode,
         errors: notify.errors,
         single: isExtension,
+        // Something to read only, so not if the user wants to hear and not to see
+        retryBody: notify.retries && notify.mode !== 'sound' && !isExtension && !isImage ? RETRY_TEXT : null,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
 }
@@ -96,13 +104,33 @@ const doneTimers = new Map();
 
 /** A request of this page has finished while the page was running. */
 export function notifyDone(template, result, isMoreComing = () => false) {
-    if (result.failure && !template.errors) return;
+    if (result.failure && !template.errors) {
+        // Whoever was told that it is asked for again has to hear how that ended
+        if (!result.retries || !template.retryBody || document.visibilityState !== 'hidden') return;
+        template = { ...template, mode: 'popup' };
+    }
     // Group chats and tool calls finish several in a row; the last one speaks for all
     clearTimeout(doneTimers.get(template.tag));
     doneTimers.set(template.tag, setTimeout(() => {
         if (template.single && isMoreComing()) return;
         announce(render(template, result));
     }, template.single ? 2500 : 700));
+}
+
+/**
+ * An empty or refused reply is being asked for again.
+ * @returns {boolean} Whether the user can see it
+ */
+export function notifyRetry(template, { count, max, reason }) {
+    const body = (RETRY_TEXT[reason] ?? RETRY_TEXT.empty).replace('{{count}}', `${count}/${max}`);
+    if (document.visibilityState !== 'hidden') {
+        toastr.info(body, '답장 배달부', { timeOut: 6000 });
+        return true;
+    }
+    if (!template?.retryBody || !registration || globalThis.Notification?.permission !== 'granted') return false;
+    // Without a sound: what matters is still to come
+    showSystemNotification({ ...render(template), body, mode: 'popup' }, false);
+    return true;
 }
 
 /** @param {{ title: string, body: string, icon: string, tag: string, mode: string }} message */
@@ -126,11 +154,14 @@ export function flushPending() {
     pending = null;
 }
 
-async function showSystemNotification({ title, body, icon, tag, mode }, rang) {
+/** Every message is a new notification, and the older one of the same chat goes. The service worker does the same. */
+async function showSystemNotification({ title, body, icon, tag: group, mode }, rang) {
     if (!registration || globalThis.Notification?.permission !== 'granted') return false;
-    const silent = mode === 'popup' || rang;
+    const tag = `${group}#${Date.now()}`;
     try {
-        await registration.showNotification(title, { body, icon, badge: '/img/apple-icon-72x72.png', tag, renotify: !silent, silent });
+        const older = (await registration.getNotifications()).filter(x => (x.data?.group ?? x.tag) === group);
+        await registration.showNotification(title, { body, icon, badge: '/img/apple-icon-72x72.png', tag, data: { group }, timestamp: Date.now(), silent: mode === 'popup' || rang });
+        older.forEach(x => x.close());
     } catch (error) {
         console.warn('[bg-keeper] The notification could not be shown', error);
         return false;
@@ -139,6 +170,12 @@ async function showSystemNotification({ title, body, icon, tag, mode }, rang) {
         setTimeout(async () => (await registration.getNotifications({ tag })).forEach(x => x.close()), 3500);
     }
     return true;
+}
+
+/** The user is here and sees for themselves. */
+export async function clearNotifications() {
+    if (document.visibilityState === 'hidden') return;
+    (await registration?.getNotifications().catch(() => []))?.forEach(x => x.close());
 }
 
 // ---------------------------------------------------------------------------
@@ -391,7 +428,10 @@ export function initNotifications() {
     // Three requests that nobody is waiting for. The chat is being loaded right now
     setTimeout(() => {
         if (!getSettings().notify.enabled) return;
-        setupPush().catch(error => console.warn('[bg-keeper] Push is not available', error)).finally(() => state.onChange());
+        setupPush().catch(error => console.warn('[bg-keeper] Push is not available', error)).finally(() => {
+            state.onChange();
+            clearNotifications();
+        });
     }, 3000);
 }
 

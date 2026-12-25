@@ -4,7 +4,7 @@
 import { initBackGuard } from './backguard.js';
 import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
 import { keepAlive, cancelAll, closePage, reopenPage, holdReplies, reconnect } from './keeper.js';
-import { flushPending, initNotifications, removePush } from './notify.js';
+import { clearNotifications, flushPending, initNotifications, removePush } from './notify.js';
 import { resendSaves } from './saves.js';
 import { hookWith } from './index.js';
 
@@ -61,6 +61,7 @@ export function start() {
         if (stale) resendSaves();
         hiddenAt = 0;
         flushPending();
+        clearNotifications();
         if (!state.ready) checkPlugin();
         recoverSoon(2500);
     });
