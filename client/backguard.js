@@ -3,11 +3,14 @@
  * An extra history entry lies on top of the page. Going back only removes that entry, and the page stays.
  */
 import { getSettings } from './core.js';
+import { hasUnsaved } from './saves.js';
 
 const MARK = 'bgKeeperGuard';
 let armed = false;
 let asking = false;
 let leaving = false;
+/** The user has been asked already */
+export const isLeaving = () => leaving;
 /** Right after a back press, until the next tap, browsers skip our entry. A second press is caught another way. */
 let exposed = false;
 
@@ -40,7 +43,8 @@ async function onBack() {
     try {
         const context = SillyTavern.getContext();
         const busy = context.isGenerating?.() && getSettings().stopOnClose ? '<p>지금 받고 있는 답장도 중지돼요.</p>' : '';
-        const choice = await context.callGenericPopup(`<h3>실리태번에서 나갈까요?</h3>${busy}`, context.POPUP_TYPE.CONFIRM, '', { okButton: '머무르기', cancelButton: false, customButtons: [{ text: '나가기', result: 2 }] });
+        const unsaved = hasUnsaved() ? '<p>아직 저장되지 않은 내용이 있어요. 지금 나가면 사라져요.</p>' : '';
+        const choice = await context.callGenericPopup(`<h3>실리태번에서 나갈까요?</h3>${unsaved}${busy}`, context.POPUP_TYPE.CONFIRM, '', { okButton: '머무르기', cancelButton: false, customButtons: [{ text: '나가기', result: 2 }] });
         if (choice === 2) leave();
     } finally {
         asking = false;

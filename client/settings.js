@@ -2,6 +2,7 @@
 import { disarm } from './backguard.js';
 import { NEEDED_SERVER, REFUSALS, getSettings, post, saveSettings, state } from './core.js';
 import { cancelAll } from './keeper.js';
+import { saveNow } from './saves.js';
 import { askPermission, awakeWhile, permissionState, PICTURES, pictureUrl, playSound, testPopup, testPush } from './notify.js';
 
 const TITLE = '답장 배달부';
@@ -103,6 +104,7 @@ const HTML = `
             <h4>작은 도움</h4>
             ${check('backGuard', '뒤로가기를 누르면 나가기 전에 물어보기')}
             ${check('retrySaves', '저장에 실패하면 자동으로 다시 저장')}
+            ${button('save', 'fa-floppy-disk', '지금 저장하기')}
             ${check('retry.enabled', '빈 답장이 오면 자동으로 다시 요청')}
             ${check('retry.refusals', '검열·거절 답장이 오면 자동으로 다시 요청')}
             <div data-bgk-when="retry.enabled|retry.refusals">
@@ -254,6 +256,7 @@ export function initSettings() {
 
     const actions = {
         update: showServerUpdate,
+        save: saveNow,
         phrases: () => {
             const area = root.querySelector('[data-bgk="retry.phrases"]');
             area.value = REFUSALS;

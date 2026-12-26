@@ -1,11 +1,11 @@
 /**
  * Connects the parts and follows the life of the page. Started by index.js.
  */
-import { initBackGuard } from './backguard.js';
+import { initBackGuard, isLeaving } from './backguard.js';
 import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
 import { keepAlive, cancelAll, closePage, reopenPage, holdReplies, reconnect } from './keeper.js';
 import { clearNotifications, flushPending, initNotifications, removePush } from './notify.js';
-import { resendSaves } from './saves.js';
+import { hasUnsaved, onChatChanged, resendSaves, saveNow } from './saves.js';
 import { hookWith } from './index.js';
 
 let hiddenAt = 0;
@@ -68,7 +68,9 @@ export function start() {
     // Closing or reloading the tab fires this; the home button and switching apps don't.
     window.addEventListener('pagehide', () => { if (getSettings().stopOnClose) closePage(); });
     window.addEventListener('pageshow', (event) => { if (event.persisted) reopenPage(); });
-    window.addEventListener('beforeunload', () => {
+    window.addEventListener('beforeunload', (event) => {
+        // The browser asks whether to leave
+        if (hasUnsaved() && !isLeaving()) event.preventDefault();
         state.unloading = true;
         // The user may choose to stay
         setTimeout(() => { state.unloading = false; }, 5000);
@@ -81,6 +83,7 @@ export function start() {
         recoverSoon(1500);
     });
     eventSource.on(eventTypes.CHARACTER_RENAMED, (from, to) => { if (state.shown === from) state.shown = to; });
+    eventSource.on(eventTypes.CHAT_CHANGED, onChatChanged);
     // Text completion requests don't say what they are for, so the last announced generation is remembered
     // An extension may ask something quietly while a reply is being prepared
     let outer = '';
@@ -105,6 +108,7 @@ export function start() {
     initBackGuard();
     // Not needed to start
     import('./settings.js').then(x => x.initSettings()).catch(error => console.error('[bg-keeper] The settings could not be loaded', error));
+    actions?.register?.('bg-keeper:save-now', { place: 'wand', label: '지금 저장하기', icon: 'fa-floppy-disk', run: saveNow });
     actions?.register?.('bg-keeper:stop-all', {
         place: 'wand', label: 'API 요청 모두 중지', icon: 'fa-hand', run: async () => {
             const stopped = await cancelAll();
