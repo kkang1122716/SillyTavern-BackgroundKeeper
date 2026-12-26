@@ -63,6 +63,8 @@ const DEFAULTS = Object.freeze({
     stopOnClose: true,
     orphanMinutes: 30,
     keepAwake: false,
+    /** 'media' | 'quiet' How the sound for that is played */
+    keepAwakeBy: 'media',
     /** Ask again when a reply comes back empty */
     retry: { enabled: false, max: 2, extensions: false, refusals: false, phrases: REFUSALS, limit: 300 },
     backGuard: true,

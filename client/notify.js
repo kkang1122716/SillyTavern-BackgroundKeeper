@@ -288,9 +288,6 @@ export async function playSound() {
     }
 }
 
-/** @type {HTMLAudioElement|null} */
-let hum = null;
-let humTimer = null;
 /** Extensions start their own requests a moment after a reply (pictures, translation). The page has to live to do so. */
 const STAY_AWAKE = 20000;
 
@@ -299,37 +296,88 @@ const STAY_AWAKE = 20000;
  * This is -49 dB, but at 30 Hz, which phone speakers can't play and ears hardly hear.
  */
 const HUM_LEVEL = 0.005;
+const HUM_PITCH = 30;
 
-/** Optional: a barely audible loop makes phones treat the page like a music player and let it run. */
+/**
+ * @typedef {object} Hum
+ * @property {() => Promise<void>} start
+ * @property {() => void} stop
+ * @property {() => boolean} isPlaying
+ */
+
+/** Like a music player: the phone lists it as one and lets it run, but whatever else was playing stops. @returns {Hum} */
+function mediaHum() {
+    const audio = new Audio(wav(8, t => HUM_LEVEL * Math.sin(2 * Math.PI * HUM_PITCH * t)));
+    audio.loop = true;
+    audio.addEventListener('pause', onHumEnded);
+    const show = (metadata) => { if ('mediaSession' in navigator) navigator.mediaSession.metadata = metadata; };
+    return {
+        start: async () => {
+            await audio.play();
+            // Shown by the phone like a song, so it is visible that it works
+            show(new MediaMetadata({ title: '답장을 기다리는 중', artist: 'SillyTavern' }));
+        },
+        stop: () => { audio.pause(); show(null); },
+        isPlaying: () => !audio.paused,
+    };
+}
+
+/**
+ * Like the sounds of a game: browsers don't ask the phone for the sole right to play, so music goes on. They count the
+ * page as audible all the same. The phone itself doesn't know about it and may be less patient. @returns {Hum}
+ */
+function quietHum() {
+    // Large steps let the processor rest in between
+    const audio = new AudioContext({ latencyHint: 'playback' });
+    const volume = new GainNode(audio, { gain: HUM_LEVEL });
+    const tone = new OscillatorNode(audio, { frequency: HUM_PITCH });
+    tone.connect(volume).connect(audio.destination);
+    tone.start();
+    audio.addEventListener('statechange', () => { if (audio.state !== 'running') onHumEnded(); });
+    return {
+        start: () => audio.resume(),
+        stop: () => { audio.suspend(); },
+        isPlaying: () => audio.state === 'running',
+    };
+}
+
+/** @type {Hum|null} */
+let hum = null;
+let humKind = '';
+/** Whether it should be playing */
+let isHumming = false;
+let humTimer = null;
+
+/** Another app took over the sound, for example. */
+function onHumEnded() {
+    if (trip && isHumming) trip.sound = '도중에 멈췄어요';
+}
+
+/** Optional: a barely audible sound makes phones let the page run. */
 export function awakeWhile(busy) {
     clearTimeout(humTimer);
-    if (busy && getSettings().keepAwake) {
-        if (!hum) {
-            hum = new Audio(wav(8, t => HUM_LEVEL * Math.sin(2 * Math.PI * 30 * t)));
-            hum.loop = true;
-            // Another app took over the sound, for example
-            hum.addEventListener('pause', () => { if (trip && hum.dataset.on) trip.sound = '도중에 멈췄어요'; });
+    const { keepAwake, keepAwakeBy } = getSettings();
+    if (busy && keepAwake) {
+        const kind = keepAwakeBy === 'quiet' ? 'quiet' : 'media';
+        if (kind !== humKind) {
+            if (isHumming) rest();
+            hum = kind === 'quiet' ? quietHum() : mediaHum();
+            humKind = kind;
         }
-        hum.dataset.on = '1';
-        if (hum.paused) {
-            hum.play().then(() => {
-                // Shown by the phone like a song, so it is visible that it works
-                if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: '답장을 기다리는 중', artist: 'SillyTavern' });
-                if (trip) trip.sound = '';
-            }, (error) => {
-                humError = error.name;
-                if (trip) trip.sound = `재생하지 못했어요 (${error.name})`;
-            });
-        }
-    } else if (hum && !hum.paused) {
-        humTimer = setTimeout(rest, getSettings().keepAwake ? STAY_AWAKE : 0);
+        isHumming = true;
+        if (hum.isPlaying()) return;
+        hum.start().then(() => { if (trip) trip.sound = ''; }, (error) => {
+            humError = error.name;
+            if (trip) trip.sound = `재생하지 못했어요 (${error.name})`;
+        });
+    } else if (isHumming) {
+        humTimer = setTimeout(rest, keepAwake ? STAY_AWAKE : 0);
     }
 }
 
 function rest() {
-    delete hum.dataset.on;
-    hum.pause();
-    if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+    isHumming = false;
+    hum.stop();
     endTrip();
 }
 
@@ -358,7 +406,7 @@ function endTrip() {
         const sound = trip.sound ? ` 무음: ${trip.sound}.` : ' 무음은 재생됐어요.';
         state.lastTrip = trip.sleptAfter === null
             ? { ok: true, text: `지난번 백그라운드 ${seconds(total)} 동안 계속 깨어 있었어요.${sound}` }
-            : { ok: false, text: `지난번 백그라운드에서 ${seconds(trip.sleptAfter)} 만에 폰이 화면을 재웠어요.${sound}` };
+            : { ok: false, text: `지난번 백그라운드에서 ${seconds(trip.sleptAfter)} 만에 폰이 화면을 재웠어요.${sound}${humKind === 'quiet' ? ' "음악 앱처럼" 방식으로 바꿔 보세요.' : ''}` };
     }
     trip = null;
     state.onChange();
@@ -366,9 +414,9 @@ function endTrip() {
 
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'hidden') return endTrip();
-    if (trip || !hum?.dataset.on) return;
+    if (trip || !isHumming) return;
     const now = Date.now();
-    trip = { start: now, last: now, sleptAfter: null, sound: hum.paused ? (humError ? `재생하지 못했어요 (${humError})` : '재생되지 않았어요') : '', timer: setInterval(lookAtClock, 1000) };
+    trip = { start: now, last: now, sleptAfter: null, sound: !hum.isPlaying() ? (humError ? `재생하지 못했어요 (${humError})` : '재생되지 않았어요') : '', timer: setInterval(lookAtClock, 1000) };
 });
 
 // ---------------------------------------------------------------------------
