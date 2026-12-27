@@ -1,6 +1,6 @@
 /** Replies that finished after the phone had thrown the page away: offers to put them where they belong. */
 import { BASE, jsonHeaders, originalFetch, post, state } from './core.js';
-import { comingReplies, isStopping, isWaitingFor } from './keeper.js';
+import { comingReplies, isLostAnswer, isStopping, isWaitingFor, lostAnswers } from './keeper.js';
 import { wasSaved } from './saves.js';
 
 let busy = false;
@@ -29,14 +29,15 @@ export async function checkRecovery() {
         const chatId = context.getCurrentChatId?.();
         // A page that is still alive collects its own replies, unless it had to give up
         const isOurs = (job) => job.page === state.pageId && (!job.done || job.received || isWaitingFor(job.id));
-        const lost = (await response.json()).filter(job => (job.kind === 'chat' || (job.kind === 'command' && !job.received)) && job.info && !isOurs(job) && !isStopping(job.id) && !job.attached && !seen.has(job.id));
+        const jobs = await response.json();
+        const lost = jobs.filter(job => (job.kind === 'chat' || (job.kind === 'command' && !job.received)) && job.info && !isOurs(job) && !isStopping(job.id) && !job.attached && !seen.has(job.id));
         // A copied character has chats with the same names
         const { characters, characterId, groupId } = context;
         const avatar = characters?.[characterId]?.avatar ?? '';
         const isHere = ({ info }) => info.chatId === chatId && (info.groupId || groupId ? info.groupId === groupId : info.avatar === avatar || !characters.some(x => x.avatar === info.avatar));
         /** @type {Map<string, any[]>} Chats that aren't open, and their replies */
         const elsewhere = new Map();
-        let next = Infinity;
+        let next = await offerAnswers(jobs.filter(isLostAnswer));
         for (const job of lost.sort((a, b) => a.createdAt - b.createdAt)) {
             const left = job.finishedAt + (job.received ? SAVING : COLLECTING) - Date.now();
             if (!job.done) {
@@ -64,15 +65,15 @@ export async function checkRecovery() {
         clearTimeout(timer);
         if (next < Infinity) timer = setTimeout(checkRecovery, next + 200);
         // Said once per chat; opening it offers the reply. The chat may also have been deleted
-        const jobs = [...elsewhere].filter(([id]) => !seen.has(id)).flatMap(([id, list]) => (seen.add(id), list));
-        if (jobs.length) {
-            const names = [...new Set(jobs.map(job => job.info.name || '/gen'))].join(', ');
+        const away = [...elsewhere].filter(([id]) => !seen.has(id)).flatMap(([id, list]) => (seen.add(id), list));
+        if (away.length) {
+            const names = [...new Set(away.map(job => job.info.name || '/gen'))].join(', ');
             toastr.info(`받아둔 답장이 있어요: ${names}. 그 채팅을 열면 넣을 수 있어요. 내용만 보려면 여기를 누르세요.`, TITLE, {
                 timeOut: 10000,
                 escapeHtml: true,
                 onclick: async () => {
                     try {
-                        for (const job of jobs.filter(x => !seen.has(x.id))) await offer(job, { canInsert: false, isAway: true });
+                        for (const job of away.filter(x => !seen.has(x.id))) await offer(job, { canInsert: false, isAway: true });
                     } catch (error) {
                         console.warn('[bg-keeper] A reply could not be shown', error);
                     }
@@ -87,8 +88,60 @@ export async function checkRecovery() {
     }
 }
 
+/** SillyTavern hands on most errors like a reply. Those, and empty ones, are of no use to anybody later. */
+async function isAnswer(job) {
+    if (!job.done || job.size > 5000 || answers.has(job.id)) return true;
+    const response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=0`, { headers: jsonHeaders(), cache: 'no-store' });
+    if (!response.headers.has('x-bgk-job')) return false;
+    const raw = await response.text();
+    const isText = /\/generate$/.test(job.target) && job.kind !== 'image';
+    const reply = isText ? await parse(job, raw) : null;
+    if (raw && !/^\s*\{"error":|^data: \{"error":/m.test(raw) && (!reply || reply.text || reply.images.length)) {
+        answers.add(job.id);
+        return true;
+    }
+    forget(job);
+    return false;
+}
+/** Those that have been looked at */
+const answers = new Set();
+
+/** When the latest answer the user knows of had finished */
+const TOLD = 'bg-keeper:told';
+
+/**
+ * What other extensions had asked for. They get it when they ask the same again; the user is told, and can read it.
+ * @returns {Promise<number>} When to look again
+ */
+async function offerAnswers(all) {
+    const jobs = [];
+    for (const job of all) if (await isAnswer(job)) jobs.push(job);
+    lostAnswers.clear();
+    for (const job of jobs.sort((a, b) => a.createdAt - b.createdAt)) lostAnswers.set(job.info.asked, job.id);
+    // Pictures and the like can't be shown here, and nobody waits for what SillyTavern asks by itself
+    const texts = jobs.filter(job => job.info.name && /\/generate$/.test(job.target) && job.kind !== 'image');
+    const told = Number(localStorage.getItem(TOLD)) || 0;
+    const news = texts.filter(job => job.done && job.finishedAt > told && Date.now() - job.finishedAt > COLLECTING);
+    // Said when somebody is there to read it
+    if (news.length && document.visibilityState !== 'hidden') {
+        localStorage.setItem(TOLD, String(Math.max(...news.map(job => job.finishedAt))));
+        toastr.info(`화면이 닫힌 사이에 받아둔 결과가 있어요: ${[...new Set(news.map(job => job.info.name))].join(', ')}. 그 확장에서 똑같이 다시 요청하면 바로 이어져요. 내용만 보려면 여기를 누르세요.`, TITLE, {
+            timeOut: 20000,
+            escapeHtml: true,
+            onclick: async () => {
+                try {
+                    for (const job of news.filter(x => lostAnswers.get(x.info.asked) === x.id)) await offer(job, { canInsert: false, isAway: true });
+                } catch (error) {
+                    console.warn('[bg-keeper] A result could not be shown', error);
+                }
+            },
+        });
+    }
+    return texts.some(job => !job.done || Date.now() - job.finishedAt <= COLLECTING) ? 10000 : Infinity;
+}
+
 const escape = (text) => SillyTavern.libs.lodash.escape(String(text ?? ''));
-const nameOf = ({ kind, info }) => (kind === 'command' ? '/gen 결과를' : `${info.name}의 답장을`);
+const nameOf = ({ kind, info }) => (kind === 'command' ? '/gen 결과를' : info.type === 'extension' ? `${info.name}의 결과를` : `${info.name}의 답장을`);
 function sayLost(job) {
     if (!job.received) toastr.warning(`이전 화면에서 보낸 ${nameOf(job)} 받지 못했어요.`, TITLE, { timeOut: 8000, escapeHtml: true });
 }
@@ -132,6 +185,7 @@ async function offer(job, { canInsert, isAway = false }) {
     }
     const context = SillyTavern.getContext();
     const isCommand = job.kind === 'command';
+    const isResult = job.info.type === 'extension';
     // The page was closed right after saving it
     if (canInsert && !isCommand && isInChat(context.chat, job.info, reply.text)) return forget(job);
     // In a group, some commands belong to nobody
@@ -140,12 +194,13 @@ async function offer(job, { canInsert, isAway = false }) {
     const { AFFIRMATIVE, NEGATIVE } = context.POPUP_RESULT;
     const COPY = canInsert ? 3 : AFFIRMATIVE;
     const notes = [
+        isResult && '그 확장에서 똑같이 다시 요청하면 AI에 또 묻지 않고 이 결과로 이어져요.',
         isCommand && '뒤에 이어지던 명령은 화면이 닫힐 때 멈췄고, 결과만 남아 있어요.',
         job.error && '받는 도중에 끊겨서 여기까지만 있어요.',
         reply.images.length && `이미지 ${reply.images.length}장 포함${canInsert ? '' : ' (채팅에 넣을 때만 볼 수 있어요)'}`,
     ].filter(Boolean).map(note => `<p>${note}</p>`).join('');
     const choice = await context.callGenericPopup(
-        `<h3>받아둔 ${isCommand ? '/gen 결과가' : '답장이'} 있어요</h3><p>${[job.info.name, new Date(job.finishedAt).toLocaleString()].filter(Boolean).map(escape).join(' · ')}</p>${notes}<div class="bgk-recovered">${escape(reply.text)}</div>`,
+        `<h3>받아둔 ${isCommand ? '/gen 결과가' : isResult ? '결과가' : '답장이'} 있어요</h3><p>${[job.info.name, new Date(job.finishedAt).toLocaleString()].filter(Boolean).map(escape).join(' · ')}</p>${notes}<div class="bgk-recovered">${escape(reply.text)}</div>`,
         context.POPUP_TYPE.CONFIRM, '',
         {
             okButton: canInsert ? '채팅에 넣기' : '복사', cancelButton: '버리기',
@@ -156,7 +211,7 @@ async function offer(job, { canInsert, isAway = false }) {
     if (choice === COPY) {
         if (!copy(reply.text)) {
             seen.delete(job.id);
-            toastr.error('복사하지 못했어요. 채팅을 다시 열면 또 물어볼게요.', TITLE);
+            toastr.error(isResult ? '복사하지 못했어요.' : '복사하지 못했어요. 채팅을 다시 열면 또 물어볼게요.', TITLE);
             return;
         }
         toastr.success('복사했어요.', TITLE);
@@ -177,6 +232,7 @@ async function offer(job, { canInsert, isAway = false }) {
         return;
     }
     seen.add(job.id);
+    lostAnswers.delete(job.info.asked);
     await forget(job);
 }
 

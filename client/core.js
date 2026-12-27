@@ -120,6 +120,23 @@ export function post(url, body, options = {}) {
     return originalFetch(url, { method: 'POST', headers: jsonHeaders(), body: JSON.stringify(body), ...options });
 }
 
+/** A pause that ends early when the connection or the user is back. `job.wake` ends it, too. */
+export function wait(job, ms) {
+    return new Promise((resolve) => {
+        const done = () => {
+            clearTimeout(timer);
+            window.removeEventListener('online', done);
+            document.removeEventListener('visibilitychange', done);
+            job.wake = null;
+            resolve();
+        };
+        const timer = setTimeout(done, ms);
+        window.addEventListener('online', done);
+        document.addEventListener('visibilitychange', done);
+        job.wake = done;
+    });
+}
+
 /** Test versions like 1.2.0-beta.1 come before 1.2.0. */
 function isOlder(version, than) {
     const parts = (text) => [...text.split('-')[0].split('.').map(Number), text.includes('-') ? 0 : 1];

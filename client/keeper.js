@@ -2,10 +2,11 @@
  * Keeps requests alive: sends them through the server plugin, and attaches again whenever the connection is lost.
  * To the caller it looks like one ordinary fetch.
  */
-import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state } from './core.js';
+import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state, wait } from './core.js';
 import { awakeWhile, describeNotification, notifyDone, notifyRetry } from './notify.js';
+import { repeat } from './repeat.js';
 import { getSave, save, wasSaved, watchSave } from './saves.js';
-import { COMMAND, getSource, whoAsks } from './sources.js';
+import { BUILT_IN, COMMAND, getSource, whoAsks } from './sources.js';
 
 /** Tries without any progress before giving up. With the delays below this is about ten minutes. */
 const MAX_TRIES = 125;
@@ -22,6 +23,12 @@ export const comingReplies = () => [...active].filter(job => job.kind === 'chat'
 /** Requests the user has stopped, until the server knows @type {Set<string>} */
 const stopping = new Set();
 export const isStopping = (id) => stopping.has(id);
+/**
+ * Answers for extensions whose page was thrown away: what was asked -> job. Only the extension knows what to do with one,
+ * so it gets it when it asks the same again. Kept up to date by recovery.js.
+ * @type {Map<string, string>}
+ */
+export const lostAnswers = new Map();
 
 /**
  * @typedef {object} Kept
@@ -56,7 +63,7 @@ export function keepAlive(input, init) {
         // Not ours to judge; the browser reports what is wrong with it
     }
     if (url) return keptFetch(input, init, url);
-    const result = originalFetch(input, init);
+    const result = repeat(input, init) ?? originalFetch(input, init);
     watchSave(input, result);
     return result;
 }
@@ -137,6 +144,61 @@ function describeChat(type, url) {
     };
 }
 
+/** What was asked, as a short text. Plain http addresses have no crypto.subtle. */
+function fingerprint(path, body) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (const bytes of [new TextEncoder().encode(path), new Uint8Array(body)]) {
+        for (const byte of bytes) {
+            a = Math.imul(a ^ byte, 2654435761);
+            b = Math.imul(b ^ byte, 1597334677);
+        }
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return `${body.byteLength}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+}
+
+/** What is needed to hand an answer to an extension later, or to show it. */
+function describeRequest(url, body, name) {
+    const isChat = url.pathname.includes('chat-completions');
+    return {
+        type: 'extension',
+        path: url.pathname,
+        name,
+        source: isChat ? /"chat_completion_source":"([\w-]+)"/.exec(new TextDecoder().decode(body))?.[1] ?? '' : '',
+        asked: fingerprint(url.href, body),
+    };
+}
+
+/** @returns {Promise<string>} The job that has the answer to this already, asked for by a page that is gone */
+async function findLost(asked, signal) {
+    const id = lostAnswers.get(asked);
+    if (!id) return '';
+    // Nobody else gets it
+    lostAnswers.delete(asked);
+    // Asking the AI instead would cost twice, so a connection that isn't back yet is waited for
+    for (let tries = 1; tries < 15 && !signal.aborted; tries++) {
+        try {
+            const response = await originalFetch(`${BASE}/jobs`, { headers: jsonHeaders(), cache: 'no-store', signal: AbortSignal.timeout?.(8000) });
+            if (response.ok) return (await response.json()).some(job => job.id === id && isLostAnswer(job)) ? id : '';
+        } catch {
+            // Next time
+        }
+        await wait({ wake: null }, Math.min(maxDelay(), 500 * tries));
+    }
+    return '';
+}
+
+const PAGES = 'bg-keeper:pages';
+const pagesHere = () => (localStorage.getItem(PAGES) ?? '').split(',');
+/** A page on another device may only be asleep, and still wants its answers. */
+export const rememberPage = () => localStorage.setItem(PAGES, [state.pageId, ...pagesHere()].slice(0, 50).join(','));
+
+/** An answer for an extension that nobody has received, or that is still on its way with nobody waiting for it. */
+export const isLostAnswer = (job) => job.info?.type === 'extension' && job.page !== state.pageId && !job.received && !job.attached
+    && !job.error && !job.cancelled && !(job.status >= 400) && !isWaitingFor(job.id) && !isStopping(job.id) && pagesHere().includes(job.page);
+
 const abortReason = (signal) => signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
 const stoppedError = () => new DOMException('The request was stopped.', 'AbortError');
 
@@ -152,22 +214,6 @@ class GoneError extends FinalError { }
 const shouldHold = (job) => job.kind === 'chat' && document.visibilityState === 'hidden';
 
 const maxDelay = () => (document.visibilityState === 'hidden' ? MAX_DELAY_HIDDEN : MAX_DELAY);
-
-function wait(job, ms) {
-    return new Promise((resolve) => {
-        const done = () => {
-            clearTimeout(timer);
-            window.removeEventListener('online', done);
-            document.removeEventListener('visibilitychange', done);
-            job.wake = null;
-            resolve();
-        };
-        const timer = setTimeout(done, ms);
-        window.addEventListener('online', done);
-        document.addEventListener('visibilitychange', done);
-        job.wake = done;
-    });
-}
 
 /** Tells the server what the user has stopped, also if the connection is lost right now. */
 function cancelOnServer(ids, keepalive = false, tries = 0) {
@@ -208,6 +254,12 @@ async function keptFetch(input, init, url) {
         received: 0, accepted: false, held: false, ended: false, connection: null, wake: null, stopped: false,
         info: type ? describeChat(type, url) : null,
     };
+    if (!type && /\/generate(-image|-video)?$/.test(url.pathname)) {
+        job.info = describeRequest(url, body, source?.name && asking !== BUILT_IN ? source.name : '');
+        const lost = await findLost(job.info.asked, signal);
+        if (signal.aborted) throw abortReason(signal);
+        if (lost) Object.assign(job, { id: lost, accepted: true });
+    }
     const meta = new TextEncoder().encode(JSON.stringify({
         id: job.id,
         page: state.pageId,
@@ -469,12 +521,13 @@ export function reconnect(all) {
 /** The tab is being closed: stop everything it has asked for, including what is still on its way. */
 export function closePage() {
     if (!state.ready) return;
-    post(`${BASE}/cancel`, { page: state.pageId }, { keepalive: true }).catch(() => { });
+    post(`${BASE}/cancel`, { page: state.pageId, ids: [...active].map(job => job.id) }, { keepalive: true }).catch(() => { });
 }
 
 /** The browser brought a closed page back from its cache. */
 export function reopenPage() {
     state.pageId = newId();
+    rememberPage();
     state.unloading = false;
 }
 

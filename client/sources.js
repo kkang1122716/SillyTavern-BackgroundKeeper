@@ -4,7 +4,7 @@ import { getSettings, originalFetch, saveSettings } from './core.js';
 const FILE = /\/scripts\/extensions\/third-party\/([^/?#:]+)\//;
 const OWN = FILE.exec(import.meta.url)?.[1];
 /** Requests SillyTavern makes by itself or for a built-in extension */
-const BUILT_IN = 'SillyTavern';
+export const BUILT_IN = 'SillyTavern';
 /** The user's own command, /gen or /genraw, typed or in a quick reply. Not a possible name of a folder */
 export const COMMAND = '/gen';
 const MAX_SOURCES = 40;
@@ -37,6 +37,25 @@ export function whoAsks() {
     }
     if (isCommand && isUser) return COMMAND;
     return passedCore || !direct ? BUILT_IN : decodeURIComponent(direct);
+}
+
+/**
+ * Whether an extension is waiting for this request, directly or through a function of SillyTavern. What SillyTavern does
+ * by itself, or for the user, ends in its own files. Must be called before anything is awaited.
+ */
+export function isForExtension() {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 60;
+    const lines = (new Error().stack ?? '').split('\n');
+    Error.stackTraceLimit = limit;
+    let isExtension = false;
+    for (const line of lines) {
+        // An extension that was told about something. What comes before that is not its own
+        if (/\/lib\/eventemitter\.js/.test(line)) break;
+        if (!/\/(?:script\.js|scripts\/)/.test(line) || FILE.exec(line)?.[1] === OWN) continue;
+        isExtension = /\/scripts\/extensions\/[^/]+\//.test(line);
+    }
+    return isExtension;
 }
 
 /** @returns {{ name: string, on: boolean }} What the user chose for it; new ones are added switched on */

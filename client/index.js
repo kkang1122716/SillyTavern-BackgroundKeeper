@@ -14,7 +14,7 @@ let hook = null;
 export const hookWith = (/** @type {typeof fetch} */ next) => { hook = next; };
 
 /** All of them are asked for at once, instead of one finding the next */
-const FILES = ['core', 'saves', 'sources', 'notify', 'keeper', 'backguard', 'main'];
+const FILES = ['core', 'saves', 'repeat', 'sources', 'notify', 'keeper', 'backguard', 'main'];
 
 let activated = false;
 

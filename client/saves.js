@@ -24,7 +24,7 @@ const CHATS = new Set(['/api/chats/save', '/api/chats/group/save']);
 const SETTINGS = '/api/settings/save';
 let settingsSavedAt = 0;
 /** What a proxy says while the server is away */
-const isLost = (response) => [502, 503, 504].includes(response.status);
+export const isLost = (response) => [502, 503, 504].includes(response.status);
 /** @type {{ startedAt: number, chatId: string }[]} The latest chat saves that have succeeded */
 const saved = [];
 
@@ -219,10 +219,12 @@ function saveLatestSoon() {
     latestTimer = setTimeout(() => SillyTavern.getContext().saveChat(), 1000);
 }
 
+export const patienceFor = ({ body }) => NO_ANSWER + (body?.size ?? body?.byteLength ?? body?.length ?? 0) / SLOWEST;
+
 async function keepTrying(path, init) {
     const start = Date.now();
     const entry = { controller: null, wake: null };
-    const patience = NO_ANSWER + (init.body?.size ?? init.body?.byteLength ?? init.body?.length ?? 0) / SLOWEST;
+    const patience = patienceFor(init);
     saving.add(entry);
     try {
         for (let tries = 1; ; tries++) {

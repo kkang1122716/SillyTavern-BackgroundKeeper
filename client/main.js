@@ -3,8 +3,9 @@
  */
 import { initBackGuard, isLeaving } from './backguard.js';
 import { state, getSettings, checkPlugin, post, SETTINGS_KEY } from './core.js';
-import { keepAlive, cancelAll, closePage, reopenPage, holdReplies, reconnect } from './keeper.js';
+import { keepAlive, cancelAll, closePage, reopenPage, holdReplies, reconnect, rememberPage } from './keeper.js';
 import { clearNotifications, flushPending, initNotifications, removePush } from './notify.js';
+import { repeatTokenCounts, resendLost } from './repeat.js';
 import { hasUnsaved, onChatChanged, resendSaves, saveNow } from './saves.js';
 import { hookWith } from './index.js';
 
@@ -48,6 +49,8 @@ export function start() {
     if (['asteroid', 'heart', 'star'].includes(icon.source)) icon.source = 'owl';
     // Until the server plugin has answered, this passes everything through
     hookWith(keepAlive);
+    repeatTokenCounts();
+    rememberPage();
 
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
@@ -58,7 +61,10 @@ export function start() {
         }
         const stale = !!hiddenAt && Date.now() - hiddenAt > STALE_AFTER;
         reconnect(stale);
-        if (stale) resendSaves();
+        if (stale) {
+            resendSaves();
+            resendLost();
+        }
         hiddenAt = 0;
         flushPending();
         clearNotifications();
