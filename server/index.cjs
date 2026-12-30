@@ -27,6 +27,8 @@ const { version } = require('../package.json');
 const PROTOCOL = 1;
 /** Endpoints whose replies can be recognized as empty. */
 const TEXT_PATHS = /^\/api\/(backends\/(chat-completions|text-completions|kobold)|novelai)\/generate$/;
+/** Endpoints that may lead to a relay which hands over a slow answer later. */
+const RESUME_PATHS = /^\/api\/(backends\/chat-completions\/generate|provider-request\/send)$/;
 /** Changes with every server start, so the client knows that its jobs are gone. */
 const BOOT = crypto.randomUUID();
 
@@ -46,6 +48,22 @@ const HEAD_WAIT = 45 * 1000;
 const HOLD_INTERVAL = 25 * 1000;
 /** Pause before an empty reply is asked for again. */
 const RETRY_DELAY = 1000;
+/** How long an answer that is still being made is asked for again */
+const RESUME_LIMIT = DAY;
+/** Relays hold a request for minutes. One that answers sooner is given more and more time in between */
+const HASTY = 30 * 1000;
+/**
+ * A broken connection says nothing about the answer, which is still being made. Network trouble may last, but a connection
+ * that is cut again and again although the relay can be reached is another matter
+ */
+const MAX_BREAKS = 20;
+const MAX_CUTS = 3;
+/** Longer than any relay, or SillyTavern, holds a request: nothing will come any more */
+const DEAD_AFTER = 10 * 60 * 1000;
+const UNREACHABLE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN']);
+const CUT = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE']);
+/** Pages with many waiting requests only look in from time to time, which must not count as asleep */
+const BRIEF_PAUSE = 10 * 1000;
 /** How long a page has to confirm a finished reply before it counts as asleep. */
 const PUSH_DELAY = 5 * 1000;
 /** A confirmed chat reply is usually forgotten within seconds, once the chat is saved. */
@@ -104,6 +122,30 @@ class Job extends EventEmitter {
             phrases: (Array.isArray(meta.refusals.phrases) ? meta.refusals.phrases : []).filter(x => typeof x === 'string').slice(0, 100).map(x => x.slice(0, 200)),
             limit: Math.min(2000, Math.max(50, Number(meta.refusals.limit) || 300)),
         } : null;
+        /** Whether an answer that is still being made is asked for again until it is there, and how often it was */
+        this.resumes = meta.resume === true && !target.external && RESUME_PATHS.test(target.url.pathname);
+        this.resumed = 0;
+        this.hasty = 0;
+        /** What the relay said, and when @type {{ minutes: number, at: number }|null} */
+        this.waiting = null;
+        /** The relay has begun anew instead of going on */
+        this.startedOver = false;
+        /** Between two questions */
+        this.paused = false;
+        /** What was asked, to find another request for the very same answer. Never written to disk */
+        this.asked = '';
+        /** ID of the key it was asked with. Empty: not known, or none of SillyTavern's */
+        this.keyId = '';
+        /** Another request has already brought its page the very same answer */
+        this.delivered = false;
+        /** It has brought an answer, and not a failure or nothing */
+        this.good = false;
+        /** Broken connections since the relay was last heard of, and how many of them it had accepted */
+        this.breaks = 0;
+        this.cuts = 0;
+        /** Its notification was left to another one that was still on its way */
+        this.heldBack = false;
+        this.polledAt = 0;
         /** @type {''|'empty'|'refused'} Why it was asked for again the last time */
         this.reason = '';
         this.empty = false;
@@ -148,7 +190,10 @@ class Job extends EventEmitter {
         this.viewers += change;
         clearTimeout(this.orphanTimer);
         if (this.viewers <= 0 && !this.done) {
-            this.orphanTimer = setTimeout(() => this.stop('화면이 돌아오지 않아 중지했어요'), this.orphanMs);
+            // An answer that is being made elsewhere is made, and paid for, whether somebody waits or not
+            // A little longer than resume() goes on, so that it ends with what the relay says
+            const patience = this.resumed ? Math.max(1000, this.createdAt + RESUME_LIMIT + 10 * 60 * 1000 - Date.now()) : this.orphanMs;
+            this.orphanTimer = setTimeout(() => this.stop('화면이 돌아오지 않아 중지했어요'), patience);
             this.orphanTimer.unref?.();
         }
     }
@@ -187,7 +232,9 @@ class Job extends EventEmitter {
         if (this.chunks.length > 1 && this.size < 8 * MB) this.chunks = [Buffer.concat(this.chunks)];
         this.error = error;
         this.finishedAt = Date.now();
+        // With the trial goes the whole request
         this.request = null;
+        this.trial = null;
         clearTimeout(this.orphanTimer);
         this.emit('end');
         if (closing) return;
@@ -195,7 +242,7 @@ class Job extends EventEmitter {
         setTimeout(() => {
             this.announce();
             if (!this.received) this.shelve();
-        }, PUSH_DELAY).unref?.();
+        }, PUSH_DELAY + (Date.now() - this.polledAt < 2 * BRIEF_PAUSE ? BRIEF_PAUSE : 0)).unref?.();
         trim();
     }
 
@@ -205,6 +252,9 @@ class Job extends EventEmitter {
         this.reason = reason;
         this.request = null;
         this.trial = null;
+        // It begins anew, and so does the clock of the relay
+        this.waiting = null;
+        this.hasty = 0;
         console.log(`[bg-keeper] ${reason === 'empty' ? 'Empty reply' : 'Refusal'}, asking again (${this.retries}/${this.maxRetries})`);
         this.emit('retry');
         const { retries } = this;
@@ -219,6 +269,85 @@ class Job extends EventEmitter {
                 mode: 'popup',
             }).catch(() => { });
         }, PUSH_DELAY).unref?.();
+    }
+
+    /**
+     * The relay is still working on it, and hands it over when the same request comes again. That doesn't count as a retry.
+     * @param {{ minutes: number }} waiting
+     * @param {number} lasted How long it took to say so
+     * @returns {number} After how many milliseconds to ask, 0: not again
+     */
+    resume({ minutes }, lasted) {
+        const now = Date.now();
+        if (now - this.createdAt > RESUME_LIMIT) return 0;
+        this.waiting ??= { minutes, at: now };
+        const passed = now - this.waiting.at;
+        // It rounds, so a shorter time proves nothing
+        if (passed > 3 * 60 * 1000) {
+            // Its clock has begun anew: it had forgotten the first one and has started another, and the next would be one more
+            if (minutes < this.waiting.minutes + passed / 60000 / 2 && minutes <= this.waiting.minutes + 1) {
+                console.warn('[bg-keeper] The relay has started over instead of going on, so it is not asked again');
+                this.startedOver = true;
+                return 0;
+            }
+            this.waiting = { minutes, at: now };
+        }
+        this.hasty = lasted < HASTY ? this.hasty + 1 : 0;
+        this.breaks = 0;
+        this.cuts = 0;
+        this.resumed++;
+        this.paused = true;
+        this.request = null;
+        this.trial = null;
+        console.log(`[bg-keeper] The answer is still being made, asking again (${this.resumed})`);
+        this.watch(0);
+        this.emit('retry');
+        // It may take hours, so it doesn't speak for the others any more
+        for (const job of this.resumed === 1 && this.notify ? jobs.values() : []) {
+            if (!job.heldBack || job.page !== this.page || job.notify.tag !== this.notify.tag) continue;
+            job.heldBack = false;
+            job.sendPush().catch(error => console.warn('[bg-keeper] Notification failed:', error.message));
+        }
+        return RETRY_DELAY * 2 ** Math.min(this.hasty, 5);
+    }
+
+    /**
+     * The connection broke while the relay was working on it.
+     * @param {'cut'|'unreachable'} how
+     * @returns {number} After how many milliseconds to ask, 0: not again
+     */
+    reconnect(how) {
+        this.breaks++;
+        this.cuts = how === 'cut' ? this.cuts + 1 : 0;
+        if (this.breaks > MAX_BREAKS || this.cuts > MAX_CUTS || Date.now() - this.createdAt > RESUME_LIMIT) return 0;
+        this.paused = true;
+        this.request = null;
+        this.trial = null;
+        console.log(`[bg-keeper] The connection to the relay broke, asking again (${this.breaks})`);
+        return Math.min(5 * 60 * 1000, 2500 * 2 ** this.breaks);
+    }
+
+    /** Whether both have asked for the very same. With another key it was another one */
+    isSameAs(twin) {
+        return twin !== this && !!this.asked && twin.asked === this.asked && twin.user === this.user && !(twin.keyId && this.keyId && twin.keyId !== this.keyId);
+    }
+
+    /**
+     * The relay has handed the answer over and forgotten it. Another request for the same one, left behind by a page that
+     * is gone for example, would start and charge a new one with its next question. So it gets this one.
+     */
+    share() {
+        for (const twin of this.asked ? jobs.values() : []) {
+            // One that has only seen signs of life may hang on a dead connection, and would ask, and be charged, once more later
+            const isHeld = this.good && twin.waiting && twin.trial && !twin.trial.released && twin.trial.detector.isSilent;
+            if (twin.done || !(twin.paused || isHeld) || !this.isSameAs(twin)) continue;
+            const { request } = twin;
+            twin.head(this.status, this.statusMessage, this.headers);
+            for (const chunk of this.chunks) twin.push(chunk);
+            twin.good = this.good;
+            twin.finish();
+            request?.destroy();
+        }
     }
 
     announce() {
@@ -274,9 +403,9 @@ class Job extends EventEmitter {
 
     /** Everything that is needed after a restart. The request itself, with its headers and keys, is never written. */
     describe() {
-        const { id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, refused, reason, received, pushed, announced, interrupted, cancelled } = this;
+        const { id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, resumes, resumed, empty, refused, reason, received, delivered, pushed, announced, interrupted, cancelled } = this;
         return {
-            id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, empty, refused, reason, received, pushed, announced, interrupted, cancelled,
+            id, user, page, kind, info, notify, createdAt, finishedAt, status, statusMessage, headers, size, error, retries, resumes, resumed, empty, refused, reason, received, delivered, pushed, announced, interrupted, cancelled,
             url: this.target.external ? this.target.url.origin + this.target.url.pathname : this.target.url.pathname,
             result: notify ? this.outcome() : null,
         };
@@ -288,7 +417,7 @@ class Job extends EventEmitter {
         if (!target || !ID.test(description.id)) return null;
         const job = new Job(description.id, String(description.user), target, description);
         clearTimeout(job.orphanTimer);
-        for (const key of ['createdAt', 'finishedAt', 'status', 'statusMessage', 'headers', 'size', 'error', 'retries', 'empty', 'refused', 'reason', 'received', 'pushed', 'announced', 'interrupted', 'cancelled', 'result']) job[key] = description[key];
+        for (const key of ['createdAt', 'finishedAt', 'status', 'statusMessage', 'headers', 'size', 'error', 'retries', 'resumes', 'resumed', 'empty', 'refused', 'reason', 'received', 'delivered', 'pushed', 'announced', 'interrupted', 'cancelled', 'result']) job[key] = description[key];
         job.done = true;
         job.shelved = start;
         return job;
@@ -330,7 +459,10 @@ class Job extends EventEmitter {
         if (this.received || this.cancelled || !jobs.has(this.id)) return;
         const { device, title, body, errorTitle, errorBody, icon, tag, mode, errors, single } = this.notify;
         // Extensions often ask in several parts. The last one speaks for all
-        if (single && [...jobs.values()].some(x => x !== this && x.page === this.page && x.notify?.tag === tag && (!x.done || x.finishedAt > this.finishedAt || (x.finishedAt === this.finishedAt && x.id > this.id)))) return;
+        if (single && [...jobs.values()].some(x => x !== this && x.page === this.page && x.notify?.tag === tag && ((!x.done && !x.resumed) || x.finishedAt > this.finishedAt || (x.finishedAt === this.finishedAt && x.id > this.id)))) {
+            this.heldBack = true;
+            return;
+        }
         if (!push.has(this.user, device)) return;
         const { text, failure } = this.outcome();
         // Whoever was told that it is asked for again has to hear how that ended
@@ -359,7 +491,8 @@ class Job extends EventEmitter {
         return {
             id: this.id, page: this.page, kind: this.kind, info: this.info, target: this.target.url.pathname,
             createdAt: this.createdAt, finishedAt: this.finishedAt, done: this.done, status: this.status,
-            size: this.size, error: this.error, cancelled: this.cancelled, retries: this.retries, received: this.received, attached: this.viewers > 0,
+            size: this.size, error: this.error, cancelled: this.cancelled, retries: this.retries, received: this.received, delivered: this.delivered,
+            attached: this.viewers > 0 || Date.now() - this.polledAt < 2 * BRIEF_PAUSE, resumes: this.resumes, resumed: this.resumed,
         };
     }
 }
@@ -393,11 +526,12 @@ class Trial {
     constructor(job, again) {
         this.job = job;
         this.again = again;
-        this.detector = new ReplyDetector(job.refusals);
+        this.startedAt = Date.now();
+        this.detector = new ReplyDetector(job.refusals, { resume: job.resumes, judge: job.maxRetries > 0 });
         this.head = (...head) => {
             this.saved = head;
             // Errors are passed on as they are. Only some filters report themselves as one
-            if (head[0] !== 200 && !job.refusals) this.release();
+            if (head[0] !== 200 && !job.refusals && !job.resumes) this.release();
         };
         this.chunks = [];
         this.released = false;
@@ -422,10 +556,28 @@ class Trial {
         if (this.ended) return;
         this.ended = true;
         const { job } = this;
+        // Stopped, or served by another one
+        if (job.done) return;
+        const broken = this.howBroken(error);
+        if (broken && job.waiting) {
+            const pause = job.reconnect(broken);
+            if (!pause) return job.finish('중계 서버와 연결이 자꾸 끊겨서 이어 받기를 멈췄어요. 똑같이 다시 요청하면(재생성) 만들던 답을 이어 받을 수 있어요');
+            setTimeout(() => { if (!job.done) this.again(); }, pause).unref?.();
+            return;
+        }
         const verdict = this.released || error || !this.saved ? '' : this.detector.end();
+        if (verdict === 'waiting') {
+            const pause = job.resume(this.detector.waiting, Date.now() - this.startedAt);
+            if (pause) {
+                setTimeout(() => { if (!job.done) this.again(); }, pause).unref?.();
+                return;
+            }
+            // What the relay says, that it costs nothing to ask again, is not true then
+            if (job.startedOver) return job.finish('중계 서버가 앞의 요청을 잊고 새로 만들기 시작한 것 같아서 이어 받기를 멈췄어요. 다시 보내면 요금이 또 나갈 수 있으니, 중계 서버에 답이 와 있는지 먼저 확인하세요');
+        }
         const empty = verdict === 'empty' && this.saved[0] === 200;
         const refused = verdict === 'refused';
-        if (((empty && job.retryEmpty) || refused) && !job.done && job.retries < job.maxRetries) {
+        if (((empty && job.retryEmpty) || refused) && job.retries < job.maxRetries) {
             job.retry(verdict);
             setTimeout(() => { if (!job.done) this.again(); }, RETRY_DELAY).unref?.();
             return;
@@ -434,6 +586,27 @@ class Trial {
         job.refused = refused;
         this.release();
         job.finish(error);
+        const isOver = verdict !== 'waiting' && !error && !broken && !job.cancelled;
+        // Looked at now, because later it may be on disk
+        job.good = isOver && !!job.asked && job.status === 200 && !empty && !refused && !job.outcome().failure;
+        if (isOver) job.share();
+    }
+
+    /**
+     * Whether the connection ended before anything but signs of life had come. SillyTavern ends its own response as if
+     * nothing had happened, or reports it as an error of its own.
+     * @returns {''|'cut'|'unreachable'}
+     */
+    howBroken(error) {
+        if (this.released) return '';
+        if (error || !this.saved || this.saved[0] === 200) return this.detector.isSilent ? 'cut' : '';
+        if (this.saved[0] !== 502) return '';
+        try {
+            const { error: reason } = JSON.parse(Buffer.concat(this.chunks).toString());
+            return UNREACHABLE.has(reason?.code) || reason === 'The provider could not be reached.' ? 'unreachable' : CUT.has(reason?.code) ? 'cut' : '';
+        } catch {
+            return '';
+        }
     }
 }
 
@@ -448,9 +621,18 @@ function run(job, req, body, clientHeaders) {
     headers['content-length'] = body.length;
 
     const receive = (request, onConnectionError) => {
-        const sink = job.maxRetries ? new Trial(job, send) : job;
+        const sink = job.maxRetries || job.resumes ? new Trial(job, again) : job;
         if (sink instanceof Trial) job.trial = sink;
         job.request = request;
+        if (sink instanceof Trial && job.waiting) {
+            const timer = setTimeout(() => {
+                if (sink.released || job.request !== request) return;
+                sink.finish('connection lost');
+                request.destroy();
+            }, DEAD_AFTER);
+            timer.unref?.();
+            request.on('close', () => clearTimeout(timer));
+        }
         request.on('response', (response) => {
             sink.head(response.statusCode ?? 502, response.statusMessage, response.headers);
             let stream = response;
@@ -470,7 +652,7 @@ function run(job, req, body, clientHeaders) {
             response.on('aborted', () => sink.finish('connection lost'));
         });
         request.on('error', (error) => {
-            if (job.done || onConnectionError?.(error)) return;
+            if (job.done || sink.ended || onConnectionError?.(error)) return;
             sink.finish(error.message);
         });
         request.end(body);
@@ -487,6 +669,15 @@ function run(job, req, body, clientHeaders) {
         // Uses SillyTavern's global agent, and with it the configured proxy and private address filter
         return send();
     }
+
+    /** @type {any} What is asked, as far as it matters for asking again hours later */
+    let question = null;
+    if (job.resumes && url.pathname.endsWith('/generate')) {
+        try { question = body[0] === 0x7b ? JSON.parse(body.toString()) : null; } catch { /* SillyTavern says what is wrong with it */ }
+        // Only an address of the user's own can lead to a relay
+        job.resumes = question?.chat_completion_source === 'custom' || !!question?.reverse_proxy;
+    }
+    if (job.resumes) job.asked = crypto.createHash('sha256').update(`${url.pathname}\n`).update(body).digest('hex');
 
     // The session is always the one of this very request, never something the page passed along
     for (const name of ['cookie', 'authorization', 'x-csrf-token', 'host', 'user-agent']) {
@@ -513,11 +704,60 @@ function run(job, req, body, clientHeaders) {
             return true;
         });
     };
+    /**
+     * SillyTavern looks for the key that is in use at the moment of each request. After hours that may be the one of
+     * another connection, which this address must never see. So the first one is noted, by its ID, and asked for from then on.
+     * @returns {Promise<string>} Empty if it can't be told
+     */
+    const findKey = (index = 0) => new Promise((resolve) => {
+        const transport = secure ? https : http;
+        const { 'x-csrf-token': token = '', cookie = '', authorization = '', host = '', 'user-agent': agent = '' } = headers;
+        const session = Object.fromEntries(Object.entries({ 'x-csrf-token': token, cookie, authorization, host, 'user-agent': agent }).filter(x => x[1]));
+        const request = transport.request({
+            host: hosts[index], port, method: 'POST', path: '/api/secrets/read', agent: new transport.Agent(), rejectUnauthorized: false,
+            headers: { ...session, 'content-type': 'application/json', 'content-length': 2, 'accept-encoding': 'identity' },
+        }, (response) => {
+            const chunks = [];
+            response.on('data', chunk => chunks.push(chunk));
+            response.on('error', () => resolve(''));
+            response.on('end', () => {
+                try {
+                    const keys = JSON.parse(Buffer.concat(chunks).toString()).api_key_custom;
+                    // Without a key it must stay without one: no key has this ID
+                    resolve(response.statusCode === 200 ? String(keys?.find(x => x.active)?.id ?? 'none') : '');
+                } catch {
+                    resolve('');
+                }
+            });
+        });
+        request.setTimeout(30 * 1000, () => request.destroy());
+        request.on('error', () => resolve(index + 1 < hosts.length ? findKey(index + 1) : ''));
+        request.end('{}');
+    });
+    let key = job.resumes && question?.chat_completion_source === 'custom' && !question.custom_auth && !question.secret_id ? findKey() : null;
+    question = null;
+    key?.then(id => { job.keyId = id; });
+    const again = async () => {
+        if (key) {
+            const id = await key;
+            if (job.done) return;
+            if (id) {
+                key = null;
+                // At the end, where it wins over an empty one that is there already
+                body = Buffer.concat([body.subarray(0, body.lastIndexOf('}')), Buffer.from(`,"secret_id":${JSON.stringify(id)}}`)]);
+                headers['content-length'] = body.length;
+            } else if (job.waiting) {
+                return job.finish('쓰던 API 키를 확인하지 못해서 이어 받기를 멈췄어요. 똑같이 다시 요청하면(재생성) 만들던 답을 이어 받을 수 있어요');
+            }
+        }
+        job.paused = false;
+        send();
+    };
     send();
 }
 
 /** Relays a job to a page, starting at a byte offset. */
-function attach(job, offset, res, hold = false) {
+function attach(job, offset, res, { hold = false, brief = false } = {}) {
     let closed = false;
     let waiting = null;
     let holding = null;
@@ -587,7 +827,7 @@ function attach(job, offset, res, hold = false) {
     /** Nothing yet. The page asks again at once, and hears what has happened meanwhile. */
     const askBack = () => {
         if (closed) return;
-        res.set({ 'X-BGK-Pending': '1', 'X-BGK-Retries': `${job.retries}/${job.maxRetries}`, 'X-BGK-Reason': job.reason, 'Cache-Control': 'no-store' }).status(202).end();
+        res.set({ 'X-BGK-Pending': '1', 'X-BGK-Retries': `${job.retries}/${job.maxRetries}`, 'X-BGK-Reason': job.reason, 'X-BGK-Resumed': String(job.resumed), 'Cache-Control': 'no-store' }).status(202).end();
         leave();
     };
 
@@ -595,6 +835,10 @@ function attach(job, offset, res, hold = false) {
     // Leaving only stops the relay. The job goes on.
     res.on('close', leave);
     if (job.status) return begin();
+    if (brief) {
+        job.polledAt = Date.now();
+        return askBack();
+    }
     job.once('head', begin);
     job.once('retry', askBack);
     waiting = setTimeout(askBack, HEAD_WAIT);
@@ -728,7 +972,7 @@ async function init(router) {
     router.get('/jobs/:id/stream', (req, res) => {
         if (cancelled.has(String(req.params.id))) return gone(res);
         const job = findJob(req, res);
-        if (job) attach(job, Math.max(0, Number.parseInt(String(req.query.offset), 10) || 0), res, req.query.hold === '1');
+        if (job) attach(job, Math.max(0, Number.parseInt(String(req.query.offset), 10) || 0), res, { hold: req.query.hold === '1', brief: req.query.brief === '1' });
     });
     // The page says how much it has. The answer tells it whether that is everything.
     router.post('/jobs/:id/received', (req, res) => {
@@ -737,6 +981,14 @@ async function init(router) {
         if (!job) return;
         if (!job.done || !(Number(req.body?.bytes) >= job.size)) return res.json({ complete: false });
         job.received = true;
+        // Those that wait for the same get the same. Nobody needs it twice, unless their own page is still there
+        for (const twin of job.good ? jobs.values() : []) {
+            if (twin.delivered || !job.isSameAs(twin)) continue;
+            // Only what a relay has kept is the same for both. Everything else was made, and paid for, on its own
+            if (!(job.resumed || twin.resumed) || (twin.done && twin.finishedAt < job.createdAt)) continue;
+            twin.delivered = true;
+            twin.updateShelf();
+        }
         const { text, failure } = job.notify ? job.outcome() : { text: '', failure: '' };
         res.json({ complete: true, error: job.error, pushed: job.pushed, preview: text, failure, retries: job.retries, empty: job.empty, refused: job.refused, reason: job.reason, interrupted: job.interrupted });
         // Chat replies stay until the chat is saved, in case the page dies before that
@@ -797,9 +1049,9 @@ async function exit() {
     for (const job of jobs.values()) {
         // What has arrived so far is kept as well
         const { request } = job;
-        if (job.trial?.chunks.length) job.trial.release();
+        if (job.trial?.chunks.length && !job.trial.detector.isSilent) job.trial.release();
         job.interrupted = !job.done;
-        job.finish('SillyTavern 서버가 꺼져서 답장이 중간에 끊겼어요');
+        job.finish(job.resumed ? 'SillyTavern 서버가 꺼져서 이어 받기가 멈췄어요. 똑같이 다시 요청하면(재생성) 만들던 답을 이어 받을 수 있어요' : 'SillyTavern 서버가 꺼져서 답장이 중간에 끊겼어요');
         job.shelveNow();
         request?.destroy();
     }

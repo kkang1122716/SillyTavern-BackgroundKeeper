@@ -101,6 +101,8 @@ function render(template, { preview = '', failure = '' } = {}) {
 
 /** @type {Map<string, any>} */
 const doneTimers = new Map();
+/** What was left to another one that was still on its way @type {Map<string, () => void>} */
+const keptBack = new Map();
 
 /** A request of this page has finished while the page was running. */
 export function notifyDone(template, result, isMoreComing = () => false) {
@@ -111,10 +113,22 @@ export function notifyDone(template, result, isMoreComing = () => false) {
     }
     // Group chats and tool calls finish several in a row; the last one speaks for all
     clearTimeout(doneTimers.get(template.tag));
+    keptBack.delete(template.tag);
     doneTimers.set(template.tag, setTimeout(() => {
-        if (template.single && isMoreComing()) return;
-        announce(render(template, result));
+        const message = render(template, result);
+        const say = () => {
+            if (template.single && isMoreComing()) keptBack.set(template.tag, say);
+            else announce(message);
+        };
+        say();
     }, template.single ? 2500 : 700));
+}
+
+/** The one it was left to takes hours. */
+export function announceKeptBack(tag) {
+    const say = keptBack.get(tag);
+    keptBack.delete(tag);
+    say?.();
 }
 
 /**
@@ -130,6 +144,16 @@ export function notifyRetry(template, { count, max, reason }) {
     if (!template?.retryBody || !registration || globalThis.Notification?.permission !== 'granted') return false;
     // Without a sound: what matters is still to come
     showSystemNotification({ ...render(template), body, mode: 'popup' }, false);
+    return true;
+}
+
+/**
+ * The answer takes longer than a connection lasts, and is being asked for again until it is there.
+ * @returns {boolean} Whether the user can see it. Otherwise it can wait until they are back
+ */
+export function notifyResume() {
+    if (document.visibilityState === 'hidden') return false;
+    toastr.info('AI가 아직 답을 만들고 있어요. 답이 올 때까지 알아서 이어 받을게요.', '답장 배달부', { timeOut: 8000, preventDuplicates: true });
     return true;
 }
 

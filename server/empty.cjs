@@ -76,6 +76,24 @@ const withoutThoughts = (text) => text.replace(/<(think|thinking)>[\s\S]*?(<\/\1
 /** Quotation marks, emphasis and line breaks vary */
 const simplify = (text) => text.normalize('NFC').toLowerCase().replace(/[\u2018\u2019\u02bc]/g, '\'').replace(/[*_~`]+/g, '').replace(/\s+/g, ' ').trim();
 
+/**
+ * Some models take minutes to hours, and the relays in front of them can't hold a connection that long. They end it with
+ * an error of this type, and hand over the same answer when the very same request comes again. Both the type and the words
+ * have to fit: a relay that has lost track says not to send it again, and that would start, and charge, a new one.
+ * @returns {{ minutes: number }|null} How long they have been working on it, NaN if they don't say
+ */
+function readWaiting(data) {
+    const { type, message } = data?.error ?? {};
+    if (type !== 'deferred_waiting' || typeof message !== 'string') return null;
+    if (!/이어 받아요/.test(message) || /다시 보내지 말/.test(message)) return null;
+    return { minutes: Number(/접수한 지 (\d+)분/.exec(message)?.[1] ?? NaN) };
+}
+/** Such an error is short. A longer body is not kept back for it */
+const MAX_WAITING = 16 * 1024;
+const FIELDS = ['data:', 'event:', 'id:', 'retry:'];
+/** Whether a line, or the beginning of one, belongs to an event stream */
+const isField = (line) => !line || line.startsWith(':') || FIELDS.some(x => x.startsWith(line.slice(0, x.length)));
+
 class ReplyDetector {
     #decoder = new TextDecoder();
     #rest = '';
@@ -84,15 +102,39 @@ class ReplyDetector {
     #events = 0;
     #filtered = false;
     #refusals = null;
+    #resume;
+    #judge;
     /** Something that is worth keeping has arrived. */
     found = false;
+    /** The answer is still being made @type {{ minutes: number }|null} */
+    waiting = null;
 
-    /** @param {{ phrases: string[], limit: number }|null} refusals A longer reply than the limit is never a refusal */
-    constructor(refusals = null) {
+    /**
+     * @param {{ phrases: string[], limit: number }|null} refusals A longer reply than the limit is never a refusal
+     * @param {{ resume?: boolean, judge?: boolean }} options `resume`: look for "still being made". Without `judge` for
+     * nothing else, and everything else is let through at once
+     */
+    constructor(refusals = null, { resume = false, judge = true } = {}) {
+        this.#resume = resume;
+        this.#judge = judge;
         if (refusals) this.#refusals = { limit: refusals.limit, phrases: refusals.phrases.map(simplify).filter(x => x.length > 1) };
     }
 
+    /** Nothing but signs of life so far */
+    get isSilent() {
+        return !this.#events && !this.#body;
+    }
+
     #see(data) {
+        const waiting = this.#resume ? readWaiting(data) : null;
+        if (waiting) {
+            this.waiting = waiting;
+            return;
+        }
+        if (!this.#judge) {
+            this.found = true;
+            return;
+        }
         const seen = look(data);
         const filtered = !!this.#refusals && isFiltered(data);
         if (filtered) this.#filtered = true;
@@ -123,13 +165,23 @@ class ReplyDetector {
         this.#rest += this.#decoder.decode(chunk, { stream: true });
         if (this.#body === null && this.#rest.trim()) this.#body = !/^\s*(d|e|i|r|:)/.test(this.#rest);
         // A plain body can only be judged as a whole
-        if (this.#body !== false) return;
+        if (this.#body !== false) {
+            if (!this.#judge && !this.#mayBeWaiting) this.found = true;
+            return;
+        }
         const lines = this.#rest.split('\n');
         this.#rest = lines.pop() ?? '';
         for (const line of lines) if (!this.found) this.#line(line);
+        // Plain text may begin like one, and an image, for example, is one line of many megabytes
+        if (!this.#judge && (this.#rest.length > MAX_WAITING || ![...lines, this.#rest].every(x => isField(x.trim())))) this.found = true;
     }
 
-    /** @returns {''|'empty'|'refused'} What is wrong with the complete response */
+    /** Whether a plain body can still turn out to be that error. Relays and SillyTavern write nothing in front of it but spaces */
+    get #mayBeWaiting() {
+        return this.#rest.length <= MAX_WAITING && '{"error"'.startsWith(this.#rest.trimStart().slice(0, 8));
+    }
+
+    /** @returns {''|'empty'|'refused'|'waiting'} What is wrong with the complete response */
     end() {
         if (this.found) return '';
         const rest = this.#rest.trim();
@@ -141,6 +193,9 @@ class ReplyDetector {
             try { this.#see(JSON.parse(rest)); } catch { this.found = true; }
         }
         if (this.found) return '';
+        // Not if there was something before it
+        if (this.waiting) return this.#text ? '' : 'waiting';
+        if (!this.#judge) return '';
         if (this.#filtered) return 'refused';
         // A reply that breaks off in its first tag is still a reply
         const reply = withoutThoughts(this.#text);

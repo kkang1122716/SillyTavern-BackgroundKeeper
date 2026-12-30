@@ -45,6 +45,17 @@ const HTML = `
         </section>
 
         <section class="bgk-card">
+            <h4>오래 걸리는 답 이어 받기 (디퍼드)</h4>
+            ${hint('답이 몇 분에서 몇 시간씩 걸리는 디퍼드 모델을 중계 서버로 쓸 때 켜세요. 중계 서버가 "아직 만들고 있어요"라고 하면, 재생성을 누르지 않아도 답이 올 때까지 알아서 이어 받아요.')}
+            ${check('resume.chat', '본채팅 답장')}
+            ${check('resume.extensions', '다른 확장의 요청 (/gen 포함)')}
+            <div data-bgk-when="resume.chat|resume.extensions">
+                <div data-bgk-when="resume.chat">${hint('본채팅은 답이 올 때까지 다른 캐릭터로 옮길 수 없어요. 옮기려면 정지 버튼을 누르고, 나중에 그 채팅에서 재생성하면 보통 이어져요.')}</div>
+                ${hint('만들던 답을 이어 받는 거라 보통은 요금이 또 나가지 않아요. 최대 24시간 기다리고, 이어 받는 동안에는 위의 "화면이 안 돌아오면 자동 중지"가 적용되지 않아요. 이어 받기를 지원하는 중계 서버에서만 작동해요.')}
+            </div>
+        </section>
+
+        <section class="bgk-card">
             <h4>배달 알림</h4>
             ${check('notify.enabled', '답장이 오면 알림')}
             <div data-bgk-when="notify.enabled">

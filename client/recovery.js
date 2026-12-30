@@ -30,7 +30,7 @@ export async function checkRecovery() {
         // A page that is still alive collects its own replies, unless it had to give up
         const isOurs = (job) => job.page === state.pageId && (!job.done || job.received || isWaitingFor(job.id));
         const jobs = await response.json();
-        const lost = jobs.filter(job => (job.kind === 'chat' || (job.kind === 'command' && !job.received)) && job.info && !isOurs(job) && !isStopping(job.id) && !job.attached && !seen.has(job.id));
+        const lost = jobs.filter(job => (job.kind === 'chat' || (job.kind === 'command' && !job.received)) && job.info && !isOurs(job) && !isStopping(job.id) && !job.attached && !job.delivered && !seen.has(job.id));
         // A copied character has chats with the same names
         const { characters, characterId, groupId } = context;
         const avatar = characters?.[characterId]?.avatar ?? '';
@@ -46,8 +46,9 @@ export async function checkRecovery() {
                 next = Math.min(next, left);
             } else if (job.status >= 400) {
                 seen.add(job.id);
+                const reason = await readReason(job);
                 forget(job);
-                sayLost(job);
+                sayLost(job, reason);
             } else if (!job.info.chatId && job.received) {
                 // The lost page had shown it, and there is no telling where
                 seen.add(job.id);
@@ -96,11 +97,14 @@ async function isAnswer(job) {
     const raw = await response.text();
     const isText = /\/generate$/.test(job.target) && job.kind !== 'image';
     const reply = isText ? await parse(job, raw) : null;
-    if (raw && !/^\s*\{"error":|^data: \{"error":/m.test(raw) && (!reply || reply.text || reply.images.length)) {
+    // One that took hours may well be of use to the extension without a text, the call of a tool for example
+    if (raw && !/^\s*\{"error":|^data: \{"error":/m.test(raw) && (!reply || reply.text || reply.images.length || job.resumed > 0)) {
         answers.add(job.id);
         return true;
     }
     forget(job);
+    const reason = findReason(job, raw);
+    if (reason) sayLost(job, reason);
     return false;
 }
 /** Those that have been looked at */
@@ -141,9 +145,30 @@ async function offerAnswers(all) {
 }
 
 const escape = (text) => SillyTavern.libs.lodash.escape(String(text ?? ''));
-const nameOf = ({ kind, info }) => (kind === 'command' ? '/gen 결과를' : info.type === 'extension' ? `${info.name}의 결과를` : `${info.name}의 답장을`);
-function sayLost(job) {
-    if (!job.received) toastr.warning(`이전 화면에서 보낸 ${nameOf(job)} 받지 못했어요.`, TITLE, { timeOut: 8000, escapeHtml: true });
+const nameOf = ({ kind, info }) => (kind === 'command' ? '/gen 결과를' : info.type === 'extension' ? `${info.name || '확장'}의 결과를` : `${info.name}의 답장을`);
+function sayLost(job, reason = '') {
+    // A reason stays until it has been read: it may say that asking again would cost twice
+    if (!job.received) toastr.warning(`이전 화면에서 보낸 ${nameOf(job)} 받지 못했어요. ${reason}`.trim(), TITLE, { ...(reason ? { timeOut: 0, extendedTimeOut: 0 } : { timeOut: 8000 }), escapeHtml: true });
+}
+
+/** What the relay, or the server, said instead of an answer. Only for those that were asked for until they are there */
+function findReason(job, raw) {
+    if (!job.resumes) return '';
+    for (const line of raw.split('\n')) {
+        try {
+            const { error } = JSON.parse(line.replace(/^data:/, ''));
+            if (error) return String(error.message ?? error).slice(0, 500);
+        } catch {
+            // Not this line
+        }
+    }
+    return '';
+}
+
+async function readReason(job) {
+    if (!job.resumes) return '';
+    const response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=0`, { headers: jsonHeaders(), cache: 'no-store' });
+    return response.headers.has('x-bgk-job') ? findReason(job, await response.text()) : '';
 }
 
 const forget = (job) => post(`${BASE}/forget`, { ids: [job.id] }).catch(() => { });
@@ -178,9 +203,14 @@ function showRunning(job) {
 async function offer(job, { canInsert, isAway = false }) {
     const response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=0`, { headers: jsonHeaders(), cache: 'no-store' });
     if (!response.headers.has('x-bgk-job')) return;
-    const reply = await parse(job, await response.text());
+    const raw = await response.text();
+    const reply = await parse(job, raw);
     if (!reply.text && !reply.images.length) {
-        sayLost(job);
+        const reason = findReason(job, raw);
+        if (raw && !reason && job.resumed > 0 && job.info.type === 'extension') {
+            return toastr.info('글로 보여줄 수 없는 결과예요. 그 확장에서 똑같이 다시 요청하면 바로 이어져요.', TITLE, { timeOut: 10000 });
+        }
+        sayLost(job, reason);
         return forget(job);
     }
     const context = SillyTavern.getContext();

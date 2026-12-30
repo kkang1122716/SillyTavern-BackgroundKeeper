@@ -9,7 +9,7 @@ const PROTOCOL = 1;
  * The server plugin that is needed for everything to work. Older ones with the same protocol work as they always did,
  * so the user is only asked to update. To be raised when something in server/ has changed, not with every version.
  */
-export const NEEDED_SERVER = '1.3.0';
+export const NEEDED_SERVER = '1.4.2';
 
 export { originalFetch };
 
@@ -67,6 +67,8 @@ const DEFAULTS = Object.freeze({
     keepAwakeBy: 'media',
     /** Ask again when a reply comes back empty */
     retry: { enabled: false, max: 2, extensions: false, refusals: false, phrases: REFUSALS, limit: 300 },
+    /** Ask again, as often as it takes, when a relay says that the answer is still being made */
+    resume: { chat: false, extensions: false },
     backGuard: true,
     retrySaves: true,
     notify: {
@@ -138,7 +140,7 @@ export function wait(job, ms) {
 }
 
 /** Test versions like 1.2.0-beta.1 come before 1.2.0. */
-function isOlder(version, than) {
+export function isOlder(version, than) {
     const parts = (text) => [...text.split('-')[0].split('.').map(Number), text.includes('-') ? 0 : 1];
     const [a, b] = [parts(version), parts(than)];
     const index = a.findIndex((part, i) => part !== b[i]);

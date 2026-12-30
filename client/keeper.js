@@ -2,8 +2,8 @@
  * Keeps requests alive: sends them through the server plugin, and attaches again whenever the connection is lost.
  * To the caller it looks like one ordinary fetch.
  */
-import { BASE, getSettings, jsonHeaders, newId, originalFetch, post, state, wait } from './core.js';
-import { awakeWhile, describeNotification, notifyDone, notifyRetry } from './notify.js';
+import { BASE, getSettings, isOlder, jsonHeaders, newId, originalFetch, post, state, wait } from './core.js';
+import { announceKeptBack, awakeWhile, describeNotification, notifyDone, notifyResume, notifyRetry } from './notify.js';
 import { repeat } from './repeat.js';
 import { getSave, save, wasSaved, watchSave } from './saves.js';
 import { BUILT_IN, COMMAND, getSource, whoAsks } from './sources.js';
@@ -15,6 +15,14 @@ const MAX_DELAY = 5000;
 const MAX_DELAY_HIDDEN = 15000;
 /** Refusals (session expired, ...) of a request the server already has. Waiting longer rarely helps. */
 const MAX_REFUSALS = 5;
+/** While an answer is still being made, the server goes on for up to a day, and so does the page. */
+const MAX_TRIES_WAITING = 24 * 60 * 60 * 1000 / MAX_DELAY;
+/**
+ * Browsers open six connections to a server at most on http addresses, and those of waiting requests stay open. With more
+ * than these the others only look in from time to time, or nothing else would get through for hours.
+ */
+const MAX_PARKED = 3;
+const BRIEF_PAUSE = 10000;
 
 /** @type {Set<Kept>} Requests this page is waiting for */
 const active = new Set();
@@ -44,6 +52,9 @@ export const lostAnswers = new Map();
  * @property {boolean} stopped Ended with "stop everything"
  * @property {string} [boot] The server it was sent to
  * @property {number} [retries] How often it was asked for again, as far as the user knows
+ * @property {boolean} [resumed] The answer is still being made, and the server asks for it again and again
+ * @property {boolean} [parked] Keeps a connection open meanwhile
+ * @property {boolean} [resumeTold] The user knows that the answer is still being made
  * @property {any} [info] Where the reply belongs
  * @property {number} [arrivedAt] From when on a saved chat can contain the reply
  */
@@ -102,11 +113,14 @@ function classify(url, body, asking) {
 
 /** What the server should ask for again. */
 function describeRetries(kind) {
-    const { retry } = getSettings();
-    if (kind !== 'chat' && !retry.extensions) return { retries: 0 };
+    const { retry, resume } = getSettings();
+    // An answer that is still being made is a matter of its own: it is neither a retry nor another charge
+    const resumes = { resume: kind === 'chat' ? resume.chat : resume.extensions };
+    if (kind !== 'chat' && !retry.extensions) return { retries: 0, ...resumes };
     // Older servers would ask again for empty ones instead
-    const refusals = retry.refusals && !state.outdated;
+    const refusals = retry.refusals && !isOlder(state.version, '1.3.0');
     return {
+        ...resumes,
         retries: retry.enabled || refusals ? retry.max : 0,
         retryEmpty: retry.enabled,
         // In what extensions ask for, a translation for example, the words prove nothing. The provider's own report does
@@ -116,6 +130,14 @@ function describeRetries(kind) {
 
 /** The server says with every "not yet" how often it had to ask again. */
 function noteRetry(job, headers) {
+    // Once. It may go on for hours
+    if (Number(headers.get('x-bgk-resumed')) > 0) {
+        if (!job.resumed) {
+            job.resumed = true;
+            announceKeptBack(job.notify?.tag);
+        }
+        job.resumeTold ||= notifyResume();
+    }
     const [count, max] = (headers.get('x-bgk-retries') ?? '').split('/').map(Number);
     if (!(count > (job.retries ?? 0))) return;
     if (job.kind !== 'chat' && job.kind !== 'command') return;
@@ -195,9 +217,15 @@ const pagesHere = () => (localStorage.getItem(PAGES) ?? '').split(',');
 /** A page on another device may only be asleep, and still wants its answers. */
 export const rememberPage = () => localStorage.setItem(PAGES, [state.pageId, ...pagesHere()].slice(0, 50).join(','));
 
-/** An answer for an extension that nobody has received, or that is still on its way with nobody waiting for it. */
-export const isLostAnswer = (job) => job.info?.type === 'extension' && job.page !== state.pageId && !job.received && !job.attached
-    && !job.error && !job.cancelled && !(job.status >= 400) && !isWaitingFor(job.id) && !isStopping(job.id) && pagesHere().includes(job.page);
+const isProviderRequest = (path) => path === '/api/provider-request/send';
+
+/**
+ * An answer for an extension that nobody has received, or that is still on its way with nobody waiting for it. One that the
+ * server has waited for is forgotten by the relay, so it is also kept for a page that had given up on it.
+ */
+export const isLostAnswer = (job) => job.info?.type === 'extension' && !job.received && !job.delivered && !job.attached
+    && pagesHere().includes(job.page) && (job.resumed > 0 || (job.page !== state.pageId && !isProviderRequest(job.target)))
+    && !job.error && !job.cancelled && !(job.status >= 400) && !isWaitingFor(job.id) && !isStopping(job.id);
 
 const abortReason = (signal) => signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
 const stoppedError = () => new DOMException('The request was stopped.', 'AbortError');
@@ -228,6 +256,9 @@ function cancelOnServer(ids, keepalive = false, tries = 0) {
 
 async function keptFetch(input, init, url) {
     const asking = /\/generate$/.test(url.pathname) ? whoAsks() : '';
+    const waits = getSettings().resume.extensions && isProviderRequest(url.pathname);
+    // Only to name it later
+    const waiting = waits ? whoAsks() : '';
     // Lets the browser do the checking and encoding (FormData, compressed bodies, Request objects)
     const request = new Request(input, init);
     const signal = init?.signal ?? request.signal;
@@ -254,8 +285,8 @@ async function keptFetch(input, init, url) {
         received: 0, accepted: false, held: false, ended: false, connection: null, wake: null, stopped: false,
         info: type ? describeChat(type, url) : null,
     };
-    if (!type && /\/generate(-image|-video)?$/.test(url.pathname)) {
-        job.info = describeRequest(url, body, source?.name && asking !== BUILT_IN ? source.name : '');
+    if (!type && (waits || /\/generate(-image|-video)?$/.test(url.pathname))) {
+        job.info = describeRequest(url, body, [asking, waiting].includes(BUILT_IN) ? '' : source?.name ?? waiting);
         const lost = await findLost(job.info.asked, signal);
         if (signal.aborted) throw abortReason(signal);
         if (lost) Object.assign(job, { id: lost, accepted: true });
@@ -307,9 +338,14 @@ async function keptFetch(input, init, url) {
         return response;
     } catch (error) {
         finish();
+        // The server may still get it
+        if (settings.resume.extensions && job.info?.asked && job.accepted && !signal.aborted && !job.stopped) lostAnswers.set(job.info.asked, job.id);
         throw error;
     }
 }
+
+/** Whether enough other requests keep their connections open already. */
+const isCrowded = (job) => !!job.resumed && [...active].filter(x => x !== job && x.parked).length >= MAX_PARKED;
 
 /**
  * Gets a response that continues where the last one stopped. Survives lost connections.
@@ -322,12 +358,14 @@ async function connect(job, payload, signal) {
         if (signal.aborted) throw abortReason(signal);
         if (job.stopped) throw stoppedError();
         job.connection = new AbortController();
+        const brief = isCrowded(job);
+        job.parked = !!job.resumed && !brief;
         const options = { signal: job.connection.signal, cache: /** @type {RequestCache} */ ('no-store') };
         try {
             let response;
             if (job.accepted || sent) {
                 job.held = shouldHold(job);
-                response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=${job.received}${job.held ? '&hold=1' : ''}`, { headers: jsonHeaders(), ...options });
+                response = await originalFetch(`${BASE}/jobs/${job.id}/stream?offset=${job.received}${job.held ? '&hold=1' : ''}${brief ? '&brief=1' : ''}`, { headers: jsonHeaders(), ...options });
             } else {
                 sent = true;
                 job.boot = state.boot;
@@ -342,12 +380,14 @@ async function connect(job, payload, signal) {
             if (headers.has('x-bgk-cancelled')) throw signal.aborted ? abortReason(signal) : stoppedError();
             if (headers.has('x-bgk-job')) {
                 job.accepted = true;
+                job.parked = false;
                 return response;
             }
             if (headers.has('x-bgk-pending')) {
                 job.accepted = true;
                 tries = 0;
                 noteRetry(job, headers);
+                if (brief) await wait(job, BRIEF_PAUSE);
                 continue;
             }
             if (headers.has('x-bgk-missing')) {
@@ -366,7 +406,7 @@ async function connect(job, payload, signal) {
             if (signal.aborted) throw abortReason(signal);
             if (error instanceof FinalError || (error?.name === 'AbortError' && !job.connection.signal.aborted)) throw error;
         }
-        if (++tries > MAX_TRIES) throw new TypeError('Paw Post: the server could not be reached.');
+        if (++tries > (job.resumed ? MAX_TRIES_WAITING : MAX_TRIES)) throw new TypeError('Paw Post: the server could not be reached.');
         // A connection that was cut on purpose (coming back from the background) is replaced at once
         if (!job.connection.signal.aborted) await wait(job, Math.min(maxDelay(), 250 * 2 ** Math.min(tries, 6)));
     }
@@ -474,7 +514,7 @@ async function confirm(job) {
             toastr.info(`${result.reason === 'refused' ? '검열된' : '빈'} 답장이 와서 ${result.retries}번 다시 요청했어요.`, '답장 배달부');
         }
         if (result.interrupted && (job.kind === 'chat' || job.kind === 'command')) toastr.warning('SillyTavern 서버가 꺼졌다 켜져서 답장이 중간에 끊겼어요.', '답장 배달부', { timeOut: 10000 });
-        if (job.notify && !result.pushed) notifyDone(job.notify, result, () => [...active].some(x => x !== job && x.notify?.tag === job.notify.tag));
+        if (job.notify && !result.pushed) notifyDone(job.notify, result, () => [...active].some(x => x !== job && !x.resumed && x.notify?.tag === job.notify.tag));
         if (job.kind === 'chat') forgetWhenSaved(job);
     }
     return result;
